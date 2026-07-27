@@ -25,7 +25,7 @@ mkdir -p ${APKG_CFG_DIR}/letsencrypt/renewal-hooks/
 
 # Install configuration files
 # post-install installs the files from PKG_DIR to CFG_DIR, with no overwrite.
-# if user modifies the CFG_DIR files, that those modifications into account.
+# if user modifies the CFG_DIR files, take those modifications into account.
 for as_dir in /share/Configuration/*/deps.d/certbot/renewal-hooks/; do
   if test -d "${as_dir}"; then
     rsync -a --inplace ${as_dir}/ ${APKG_CFG_DIR}/letsencrypt/renewal-hooks/

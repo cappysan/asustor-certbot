@@ -1,115 +1,61 @@
-#!/bin/sh
+#!/usr/local/bin/python3
 # Certbot CGI
 
-LOG=/tmp/certbot-ui.log
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] === invoked === method=$REQUEST_METHOD qs=$QUERY_STRING len=$CONTENT_LENGTH" >> "$LOG"
+import json
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import parse_qs
 
-BODY=""
-if [ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ]; then
-    BODY=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
-fi
+REQUEST_METHOD = os.environ.get('REQUEST_METHOD', '')
+QUERY_STRING   = os.environ.get('QUERY_STRING', '')
+CONTENT_LENGTH = os.environ.get('CONTENT_LENGTH', '')
+APKG_CFG_DIR   = os.environ.get('APKG_CFG_DIR', '')
 
-ALL_PARAMS="${QUERY_STRING}&${BODY}"
+CFG_DIR      = APKG_CFG_DIR or '/share/Configuration/certbot'
+CERT_FILE    = '/usr/builtin/etc/certificate/ssl.crt'
+TOKEN_FILE   = '/usr/local/AppCentral/cappysan-certbot/random'
+CONTROL_DIR  = '/usr/local/AppCentral/cappysan-certbot/CONTROL'
+CERTBOT_BIN  = '/usr/local/AppCentral/cappysan-certbot/letsencrypt/bin/certbot'
+OPENSSL_BIN  = '/usr/builtin/bin/openssl'
 
-urldecode() {
-    echo "$1" | awk 'BEGIN{
-        for (i=0; i<256; i++) chr[sprintf("%02X", i)] = sprintf("%c", i)
-    }
-    {
-        gsub(/\+/, " ")
-        out = ""
-        while (match($0, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
-            out = out substr($0, 1, RSTART-1) chr[toupper(substr($0, RSTART+1, 2))]
-            $0 = substr($0, RSTART+RLENGTH)
-        }
-        print out $0
-    }'
-}
 
-get_param() {
-    raw=$(echo "$ALL_PARAMS" | tr '&' '\n' | grep "^${1}=" | head -1 | cut -d= -f2-)
-    urldecode "$raw"
-}
+def get_params():
+    body = ''
+    if REQUEST_METHOD == 'POST' and CONTENT_LENGTH:
+        try:
+            length = int(CONTENT_LENGTH)
+        except ValueError:
+            length = 0
+        if length > 0:
+            body = sys.stdin.read(length)
 
-ACT=$(get_param act)
-TAB=$(get_param tab)
+    params = {}
+    for source in (QUERY_STRING, body):
+        if not source:
+            continue
+        for key, values in parse_qs(source, keep_blank_values=True).items():
+            if values:
+                params[key] = values[0]
+    return params
 
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] act=$ACT tab=$TAB" >> "$LOG"
 
-respond() {
-    printf 'Content-Type: application/json\r\n\r\n'
-    printf '%s' "$1"
-}
+def param(params, key, default=''):
+    return params.get(key, default)
 
-CFG_DIR="/share/Configuration/certbot"
-if [ -n "$APKG_CFG_DIR" ]; then CFG_DIR="$APKG_CFG_DIR"; fi
 
-find_python() {
-    for P in python3 python /usr/local/bin/python3 /usr/bin/python3 /usr/bin/python; do
-        if command -v "$P" >/dev/null 2>&1; then echo "$P"; return; fi
-    done
-}
+def respond(data):
+    print('Content-Type: application/json\r\n\r\n' + json.dumps(data), end='', flush=True)
 
-case "$ACT" in
 
-    get)
-        PYTHON=$(find_python)
-        if [ -z "$PYTHON" ]; then
-            respond '{"success":false,"error_code":500,"error_msg":"No python interpreter found"}'
-            exit 0
-        fi
+def read_file(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read()
+    except Exception:
+        return default
 
-        case "$TAB" in
-            certificate)
-                CERT=/usr/builtin/etc/certificate/ssl.crt
-                openssl x509 -in "$CERT" -noout -subject -issuer -dates > /tmp/certbot-ssl-info.txt 2>&1
-                TOKEN=$(cat "/usr/local/AppCentral/cappysan-certbot/random" 2>/dev/null | tr -d '[:space:]')
-                export _TOKEN="$TOKEN"
-                RESULT=$("$PYTHON" - << 'PYEOF'
-import json, os, re
-try:
-    with open('/tmp/certbot-ssl-info.txt') as f:
-        raw = f.read()
-except Exception as e:
-    print(json.dumps({'success': False, 'error_msg': str(e)}))
-    raise SystemExit
-def find(pattern):
-    m = re.search(pattern, raw)
-    return m.group(1).strip() if m else ''
-cn         = find(r'CN\s*=\s*([^,/\n]+)')
-not_before = find(r'notBefore=(.+)')
-not_after  = find(r'notAfter=(.+)')
-issuer_line = find(r'issuer=(.+)')
-m2 = re.search(r'CN\s*=\s*([^,/\n]+)', issuer_line)
-issuer = m2.group(1).strip() if m2 else issuer_line
-token      = os.environ.get('_TOKEN', '')
-print(json.dumps({'success': True, 'issuer': issuer, 'cn': cn, 'not_before': not_before, 'not_after': not_after, 'token': token}))
-PYEOF
-)
-                printf 'Content-Type: application/json\r\n\r\n'
-                printf '%s' "$RESULT"
-                ;;
-
-            settings)
-                PROVIDER=$(cat "${CFG_DIR}/provider.conf" 2>/dev/null | xargs || echo 'ovh')
-                DOMAINS=$(cat "${CFG_DIR}/domains.conf" 2>/dev/null || echo '')
-                CMDLINE=$(cat "${CFG_DIR}/cmdline.conf" 2>/dev/null || echo '')
-                export _DOMAINS="$DOMAINS" _PROVIDER="$PROVIDER" _CMDLINE="$CMDLINE"
-                if [ -f "${CFG_DIR}/${PROVIDER}.conf" ]; then
-                    DEFAULT_CMDLINE="--dns-${PROVIDER} --dns-${PROVIDER}-credentials ${CFG_DIR}/${PROVIDER}.conf"
-                else
-                    DEFAULT_CMDLINE="--dns-${PROVIDER} --dns-${PROVIDER}-credentials ${CFG_DIR}/credentials.conf"
-                fi
-                export _DEFAULT_CMDLINE="$DEFAULT_CMDLINE"
-                # Use provider-specific conf file (e.g. ovh.conf), fallback to credentials.conf
-                if [ -f "${CFG_DIR}/${PROVIDER}.conf" ]; then
-                    CREDS_FILE="${CFG_DIR}/${PROVIDER}.conf"
-                else
-                    CREDS_FILE="${CFG_DIR}/credentials.conf"
-                fi
-                export _CREDS_FILE="$CREDS_FILE"
-                RESULT=$("$PYTHON" - << 'PYEOF'
-import json, os, re
 
 def read_creds(path, key):
     try:
@@ -122,86 +68,153 @@ def read_creds(path, key):
         pass
     return ''
 
-domains         = os.environ.get('_DOMAINS', '')
-provider        = os.environ.get('_PROVIDER', 'ovh')
-cmdline         = os.environ.get('_CMDLINE', '')
-default_cmdline = os.environ.get('_DEFAULT_CMDLINE', '')
-creds_file      = os.environ.get('_CREDS_FILE', '')
 
-result = {'success': True, 'domains': domains, 'provider': provider,
-          'cmdline': cmdline, 'default_cmdline': default_cmdline}
+def get_token():
+    return read_file(TOKEN_FILE, '').strip()
 
-if provider == 'ovh':
-    result['ovh_endpoint']           = read_creds(creds_file, 'dns_ovh_endpoint') or 'ovh-eu'
-    result['ovh_application_key']    = read_creds(creds_file, 'dns_ovh_application_key')
-    result['ovh_application_secret'] = read_creds(creds_file, 'dns_ovh_application_secret')
-    result['ovh_consumer_key']       = read_creds(creds_file, 'dns_ovh_consumer_key')
 
-print(json.dumps(result))
-PYEOF
-)
-                printf 'Content-Type: application/json\r\n\r\n'
-                printf '%s' "$RESULT"
-                ;;
+def get_certbot_certificates():
+    env = dict(os.environ)
+    env.setdefault('PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+    try:
+        proc = subprocess.run(
+            [CERTBOT_BIN, 'certificates'],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False, env=env
+        )
+        return proc.stdout or ''
+    except Exception as e:
+        return f'Error running certbot certificates: {e}'
 
-            *)
-                respond '{"success":true}'
-                ;;
-        esac
-        ;;
 
-    set)
-        case "$TAB" in
-            settings)
-                DOMAINS=$(get_param domains)
-                PROVIDER=$(get_param provider)
-                CMDLINE=$(get_param cmdline)
-                OVH_ENDPOINT=$(get_param ovh_endpoint)
-                OVH_APP_KEY=$(get_param ovh_application_key)
-                OVH_APP_SECRET=$(get_param ovh_application_secret)
-                OVH_CONSUMER_KEY=$(get_param ovh_consumer_key)
-                mkdir -p "$CFG_DIR"
-                DOMAINS_NORMALIZED=$(echo "$DOMAINS" | tr ' ' ',')
-                printf '%s\n' "$DOMAINS_NORMALIZED" > "${CFG_DIR}/domains.conf"
-                printf '%s\n' "$PROVIDER" > "${CFG_DIR}/provider.conf"
-                # cmdline.conf: write if non-empty, remove if empty
-                if [ -n "$CMDLINE" ]; then
-                    printf '%s\n' "$CMDLINE" > "${CFG_DIR}/cmdline.conf"
-                else
-                    rm -f "${CFG_DIR}/cmdline.conf"
-                fi
-                # Write provider credentials to <provider>.conf
-                if [ "$PROVIDER" = "ovh" ]; then
-                    ENDPOINT="${OVH_ENDPOINT:-ovh-eu}"
-                    printf '# OVH API credentials used by Certbot\n' > "${CFG_DIR}/ovh.conf"
-                    printf 'dns_ovh_endpoint = %s\n' "$ENDPOINT"              >> "${CFG_DIR}/ovh.conf"
-                    printf 'dns_ovh_application_key = %s\n' "$OVH_APP_KEY"    >> "${CFG_DIR}/ovh.conf"
-                    printf 'dns_ovh_application_secret = %s\n' "$OVH_APP_SECRET" >> "${CFG_DIR}/ovh.conf"
-                    printf 'dns_ovh_consumer_key = %s\n' "$OVH_CONSUMER_KEY"  >> "${CFG_DIR}/ovh.conf"
-                    chmod 600 "${CFG_DIR}/ovh.conf"
-                fi
-                # Run pipx inject for the selected provider
-                if [ -n "$APKG_PKG_DIR" ] && [ -n "$APKG_PKG_VER" ]; then
-                    PKG_SHORT_VER="${APKG_PKG_VER%-*}"
-                    export PIPX_HOME=${APKG_PKG_DIR}/letsencrypt
-                    export PIPX_BIN_DIR=${PIPX_HOME}/bin
-                    ${PIPX_BIN_DIR}/pipx inject -f certbot certbot-dns-${PROVIDER}==${PKG_SHORT_VER} >> "$LOG" 2>&1
-                fi
-                respond '{"success":true}'
-                ;;
-            *)
-                respond '{"success":true}'
-                ;;
-        esac
-        ;;
+def get_certificate():
+    proc = subprocess.run(
+        [OPENSSL_BIN, 'x509', '-in', CERT_FILE, '-noout', '-subject', '-issuer', '-dates'],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
+    )
+    raw = proc.stdout or ''
 
-    renew)
-        /usr/local/AppCentral/cappysan-certbot/CONTROL/start-stop.sh restart >> "$LOG" 2>&1 &
-        respond '{"success":true}'
-        ;;
+    def find(pattern):
+        m = re.search(pattern, raw)
+        return m.group(1).strip() if m else ''
 
-    *)
-        respond '{"success":false,"error_code":400,"error_msg":"Unknown action"}'
-        ;;
-esac
-exit 0
+    cn          = find(r'CN\s*=\s*([^,/\n]+)')
+    not_before  = find(r'notBefore=(.+)')
+    not_after   = find(r'notAfter=(.+)')
+    issuer_line = find(r'issuer=(.+)')
+    m2          = re.search(r'CN\s*=\s*([^,/\n]+)', issuer_line)
+    issuer      = m2.group(1).strip() if m2 else issuer_line
+
+    return {
+        'success':              True,
+        'issuer':                issuer,
+        'cn':                    cn,
+        'not_before':            not_before,
+        'not_after':             not_after,
+        'token':                 get_token(),
+        'certbot_certificates':  get_certbot_certificates(),
+    }
+
+
+def get_settings():
+    domains  = read_file(os.path.join(CFG_DIR, 'domains.conf')).strip()
+    provider = read_file(os.path.join(CFG_DIR, 'provider.conf')).strip() or 'ovh'
+    cmdline  = read_file(os.path.join(CFG_DIR, 'cmdline.conf')).strip()
+
+    provider_conf = os.path.join(CFG_DIR, f'{provider}.conf')
+    creds_file    = provider_conf if os.path.isfile(provider_conf) else os.path.join(CFG_DIR, 'credentials.conf')
+    default_cmdline = f'--dns-{provider} --dns-{provider}-credentials {creds_file}'
+
+    result = {
+        'success':         True,
+        'domains':         domains,
+        'provider':        provider,
+        'cmdline':         cmdline,
+        'default_cmdline': default_cmdline,
+        'token':           get_token(),
+    }
+
+    if provider == 'ovh':
+        result['ovh_endpoint']           = read_creds(creds_file, 'dns_ovh_endpoint') or 'ovh-eu'
+        result['ovh_application_key']    = read_creds(creds_file, 'dns_ovh_application_key')
+        result['ovh_application_secret'] = read_creds(creds_file, 'dns_ovh_application_secret')
+        result['ovh_consumer_key']       = read_creds(creds_file, 'dns_ovh_consumer_key')
+
+    return result
+
+
+def set_settings(params):
+    domains                = param(params, 'domains')
+    provider               = param(params, 'provider')
+    cmdline                = param(params, 'cmdline')
+    ovh_endpoint           = param(params, 'ovh_endpoint') or 'ovh-eu'
+    ovh_application_key    = param(params, 'ovh_application_key')
+    ovh_application_secret = param(params, 'ovh_application_secret')
+    ovh_consumer_key       = param(params, 'ovh_consumer_key')
+
+    os.makedirs(CFG_DIR, exist_ok=True)
+
+    domains_normalized = domains.replace(' ', ',')
+    with open(os.path.join(CFG_DIR, 'domains.conf'), 'w') as f:
+        f.write(domains_normalized + '\n')
+
+    with open(os.path.join(CFG_DIR, 'provider.conf'), 'w') as f:
+        f.write(provider + '\n')
+
+    # cmdline.conf: write if non-empty, remove if empty
+    cmdline_path = os.path.join(CFG_DIR, 'cmdline.conf')
+    if cmdline:
+        with open(cmdline_path, 'w') as f:
+            f.write(cmdline + '\n')
+    elif os.path.exists(cmdline_path):
+        os.remove(cmdline_path)
+
+    # Write provider credentials to <provider>.conf
+    if provider == 'ovh':
+        ovh_conf = os.path.join(CFG_DIR, 'ovh.conf')
+        with open(ovh_conf, 'w') as f:
+            f.write('# OVH API credentials used by Certbot\n')
+            f.write(f'dns_ovh_endpoint = {ovh_endpoint}\n')
+            f.write(f'dns_ovh_application_key = {ovh_application_key}\n')
+            f.write(f'dns_ovh_application_secret = {ovh_application_secret}\n')
+            f.write(f'dns_ovh_consumer_key = {ovh_consumer_key}\n')
+        os.chmod(ovh_conf, 0o600)
+
+    return {'success': True}
+
+
+def renew():
+    try:
+        proc = subprocess.run(
+            [os.path.join(CONTROL_DIR, 'certbot-renew')],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    except Exception as e:
+        return {'success': False, 'error_msg': str(e)}
+    if proc.returncode != 0:
+        return {'success': False, 'error_msg': f'certbot-renew exited with code {proc.returncode}'}
+    return {'success': True}
+
+
+PARAMS = get_params()
+ACT    = param(PARAMS, 'act')
+TAB    = param(PARAMS, 'tab')
+
+if ACT == 'get':
+    if TAB == 'certificate':
+        respond(get_certificate())
+    elif TAB == 'settings':
+        respond(get_settings())
+    else:
+        respond({'success': True})
+
+elif ACT == 'set':
+    if TAB == 'settings':
+        respond(set_settings(PARAMS))
+    else:
+        respond({'success': True})
+
+elif ACT == 'renew':
+    respond(renew())
+
+else:
+    respond({'success': False, 'error_code': 400, 'error_msg': 'Unknown action'})
