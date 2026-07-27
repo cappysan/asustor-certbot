@@ -103,7 +103,7 @@ def init_certificate():
 
     email = hashlib.md5(os.urandom(10)).hexdigest()[:14] + '@gmail.com'
 
-    # Error logging is done by read_required 
+    # Error logging is done by read_required
     domains = read_required(DOMAINS_FILE)
     if not domains:
         return False
@@ -111,7 +111,7 @@ def init_certificate():
     provider = read_required(PROVIDER_FILE)
     if not provider:
         return False
- 
+
     provider_creds = f'/share/Configuration/certbot/{provider}.conf'
     if not os.path.isfile(provider_creds):
         provider_creds = os.path.join(APKG_CFG_DIR, 'credentials.conf')
