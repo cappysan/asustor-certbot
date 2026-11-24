@@ -16,7 +16,6 @@
 # certificate (the former certbot-init). On subsequent runs, it renews the
 # existing certificate (the former certbot-renew).
 
-import hashlib
 import os
 import shutil
 import subprocess
@@ -60,12 +59,14 @@ def read_file(path):
 def read_required(path):
     """Read a required config file. Returns None (and logs) if it can't be read or is empty."""
     try:
-        return read_file(path).strip()
+        content = read_file(path).strip()
     except Exception as e:
         log(f'[{WHAT}] Requesting new certificate: Failure. Could not read {path}: {e}')
+        return None
     if not content:
         log(f'[{WHAT}] Requesting new certificate: Failure. {path} is empty.')
-    return None
+        return None
+    return content
 
 
 def write_last_run():
@@ -101,8 +102,6 @@ def init_certificate():
                 pass
     os.symlink(LETSENCRYPT_DIR, '/etc/letsencrypt')
 
-    email = hashlib.md5(os.urandom(10)).hexdigest()[:14] + '@gmail.com'
-
     # Error logging is done by read_required
     domains = read_required(DOMAINS_FILE)
     if not domains:
@@ -115,17 +114,20 @@ def init_certificate():
     provider_creds = f'/share/Configuration/certbot/{provider}.conf'
     if not os.path.isfile(provider_creds):
         provider_creds = os.path.join(APKG_CFG_DIR, 'credentials.conf')
-    commandline = [
-        '--preferred-profile', 'shortlived',
-        f'--dns-{provider}', f'--dns-{provider}-credentials', provider_creds,
-    ]
-
+    extra_args = []
     if os.path.isfile(CMDLINE_FILE):
         try:
-            commandline += read_file(CMDLINE_FILE).strip().split()
+            extra_args = read_file(CMDLINE_FILE).strip().split()
         except Exception as e:
             log(f'[{WHAT}] Requesting new certificate: Failure. Could not read {CMDLINE_FILE}: {e}')
             return False
+
+    # Don't add the DNS plugin arguments if the extra arguments already
+    # contain them (eg: the default command line was copied from the UI).
+    commandline = ['--preferred-profile', 'shortlived']
+    if not any(arg.startswith('--dns-') for arg in extra_args):
+        commandline += [f'--dns-{provider}', f'--dns-{provider}-credentials', provider_creds]
+    commandline += extra_args
 
     try:
         subprocess.run([START_HOOK], check=False)
@@ -136,7 +138,7 @@ def init_certificate():
     cmd = [
         CERTBOT_BIN, 'certonly', *EXTRA_ARGS,
         '--deploy-hook', f'run-parts {LETSENCRYPT_DIR}/renewal-hooks/deploy/',
-        '-n', '-m', email, '--agree-tos', *commandline,
+        '-n', '--register-unsafely-without-email', '--agree-tos', *commandline,
         '-d', domains,
     ]
     ok, output = run(cmd)

@@ -31,9 +31,9 @@ chmod 750 ${APKG_CFG_DIR}
 
 # Backups
 # =======
-mkdir ${APKG_CFG_DIR}/.backups/
+mkdir -p ${APKG_CFG_DIR}/.backups/
 as_date="$(date +%Y-%m-%d_%H%M)"
-if test ! -f ${APKG_CFG_DIR}/crontab.${as_date}.bak; then
+if test ! -f ${APKG_CFG_DIR}/.backups/crontab.${as_date}.bak; then
   crontab -l > ${APKG_CFG_DIR}/.backups/crontab.${as_date}.bak
 fi
 chown -R ${APKG_USER}:${APKG_GROUP} ${APKG_CFG_DIR}/.backups
