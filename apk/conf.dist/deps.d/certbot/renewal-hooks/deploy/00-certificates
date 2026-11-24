@@ -61,6 +61,31 @@ cat /usr/builtin/etc/certificate/ssl.key /usr/builtin/etc/certificate/ssl.crt /u
 chmod 644 /usr/builtin/etc/certificate/ssl.crt /usr/builtin/etc/certificate/chain.crt
 chmod 600 /usr/builtin/etc/certificate/ssl.key /usr/builtin/etc/certificate/ssl.pem
 chown root:root /usr/builtin/etc/certificate/ssl.*
+
+# Certificate Manager
+# ===================
+# Update the expiration date of the default certificate, as shown by the
+# Certificate Manager.
+as_enddate="$(openssl x509 -noout -enddate -in /usr/builtin/etc/certificate/ssl.crt | cut -d= -f2)"
+/usr/local/bin/python3 - "${as_enddate}" <<'_EOF' || logger "[${WHAT}] Could not update certificate.json"
+import json, os, shutil, ssl, sys, tempfile
+
+path = '/usr/builtin/etc/certificate/certificate.json'
+valid_time = int(ssl.cert_time_to_seconds(sys.argv[1]))
+
+with open(path) as f:
+    data = json.load(f)
+for cert in data.get('cert_list', []):
+    if cert.get('default'):
+        cert['valid_time'] = valid_time
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, 'w') as f:
+    json.dump(data, f, indent=2)
+shutil.copymode(path, tmp)
+os.replace(tmp, path)
+_EOF
+
 logger "[${WHAT}] Let's Encrypt certificate refreshed."
 
 exit 0
