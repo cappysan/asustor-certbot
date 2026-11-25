@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 from urllib.parse import parse_qs
 
 REQUEST_METHOD = os.environ.get('REQUEST_METHOD', '')
@@ -19,6 +20,9 @@ TOKEN_FILE   = '/usr/local/AppCentral/cappysan-certbot/random'
 CONTROL_DIR  = '/usr/local/AppCentral/cappysan-certbot/CONTROL'
 CERTBOT_BIN  = '/usr/local/AppCentral/cappysan-certbot/letsencrypt/bin/certbot'
 OPENSSL_BIN  = '/usr/builtin/bin/openssl'
+
+PSL_URL      = 'https://publicsuffix.org/list/public_suffix_list.dat'
+PSL_CACHE    = os.path.join(CFG_DIR, '.cache', 'public_suffix_list.dat')
 
 
 def get_params():
@@ -67,6 +71,97 @@ def read_creds(path, key):
     except Exception:
         pass
     return ''
+
+
+def is_bare_wildcard(domain):
+    return re.match(r'^\*\.?$', domain) is not None
+
+
+def split_domains(value):
+    return [d for d in re.split(r'[\s,]+', value or '') if d]
+
+
+# --- Public suffix list ------------------------------------------------------
+
+def load_psl():
+    """Load the ICANN section of the public suffix list, downloaded and cached on first use."""
+    if not os.path.isfile(PSL_CACHE):
+        try:
+            with urllib.request.urlopen(PSL_URL, timeout=5) as r:
+                data = r.read()
+            os.makedirs(os.path.dirname(PSL_CACHE), exist_ok=True)
+            tmp = PSL_CACHE + '.tmp'
+            with open(tmp, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, PSL_CACHE)
+        except Exception:
+            return None
+
+    rules = set()
+    in_icann = False
+    try:
+        with open(PSL_CACHE, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if '===BEGIN ICANN DOMAINS===' in line:
+                    in_icann = True
+                elif '===END ICANN DOMAINS===' in line:
+                    break
+                elif in_icann and line and not line.startswith('//'):
+                    labels = []
+                    for label in line.split()[0].lower().split('.'):
+                        label = label.lstrip('!') if not labels else label
+                        try:
+                            labels.append(label if label in ('*', '') else label.encode('idna').decode('ascii'))
+                        except Exception:
+                            labels.append(label)
+                    rule = '.'.join(labels)
+                    rules.add('!' + rule if line.startswith('!') else rule)
+    except Exception:
+        return None
+    return rules or None
+
+
+def registered_domain(domain, rules):
+    """Return the domain without its subdomains (eg: a.b.example.co.uk -> example.co.uk)."""
+    labels = domain.lower().rstrip('.').split('.')
+    if len(labels) < 2 or not all(labels):
+        return None
+
+    if rules is None:
+        # Public suffix list unavailable: assume a single-label suffix
+        return '.'.join(labels[-2:])
+
+    # Find the public suffix length, per https://github.com/publicsuffix/list/wiki/Format
+    suffix_len = 1
+    for i in range(len(labels)):
+        candidate = labels[i:]
+        name = '.'.join(candidate)
+        wildcard = '.'.join(['*'] + candidate[1:])
+        if '!' + name in rules:
+            suffix_len = len(candidate) - 1
+            break
+        if name in rules or wildcard in rules:
+            suffix_len = len(candidate)
+            break
+
+    if len(labels) <= suffix_len:
+        return None
+    return '.'.join(labels[-(suffix_len + 1):])
+
+
+def get_zones(params):
+    domains = split_domains(param(params, 'domains'))
+    if any(is_bare_wildcard(d) for d in domains):
+        return {'success': False, 'error_msg': '"*" is not a valid domain'}
+
+    rules = load_psl()
+    zones = []
+    for domain in domains:
+        zone = registered_domain(re.sub(r'^\*\.', '', domain), rules)
+        if zone and re.match(r'^[a-z0-9.-]+$', zone) and zone not in zones:
+            zones.append(zone)
+    return {'success': True, 'zones': zones, 'psl': rules is not None}
 
 
 def get_token():
@@ -151,6 +246,9 @@ def set_settings(params):
     ovh_application_secret = param(params, 'ovh_application_secret')
     ovh_consumer_key       = param(params, 'ovh_consumer_key')
 
+    if any(is_bare_wildcard(d) for d in split_domains(domains)):
+        return {'success': False, 'error_msg': '"*" is not a valid domain'}
+
     os.makedirs(CFG_DIR, exist_ok=True)
 
     domains_normalized = domains.replace(' ', ',')
@@ -215,6 +313,9 @@ elif ACT == 'set':
 
 elif ACT == 'renew':
     respond(renew())
+
+elif ACT == 'zones':
+    respond(get_zones(PARAMS))
 
 else:
     respond({'success': False, 'error_code': 400, 'error_msg': 'Unknown action'})

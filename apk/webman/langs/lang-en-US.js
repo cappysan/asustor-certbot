@@ -7,6 +7,7 @@ _AS_STRINGS.CERTBOT.APP_TITLE           = 'Certbot';
 _AS_STRINGS.CERTBOT.TAB_CERTIFICATE     = 'Certificate';
 _AS_STRINGS.CERTBOT.TAB_SETTINGS        = 'Settings';
 _AS_STRINGS.CERTBOT.LABEL_DOMAINS       = 'Domains';
+_AS_STRINGS.CERTBOT.ERR_DOMAINS_WILDCARD = '"*" is not a valid domain. Use a wildcard such as *.example.com';
 _AS_STRINGS.CERTBOT.LABEL_PROVIDER      = 'Provider';
 _AS_STRINGS.CERTBOT.LABEL_CMDLINE       = 'Extra arguments';
 _AS_STRINGS.CERTBOT.SECTION_SETTINGS    = 'Settings';

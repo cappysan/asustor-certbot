@@ -185,6 +185,67 @@ Ext.define('AS.ARC.apps.certbot.core', {
         }));
     },
 
+    /* ── OVH API token ──────────────────────────────────────────────────── */
+    // Build the OVH createToken URL with the rights certbot needs for the
+    // DNS zones of the configured domains. The zones are computed by the CGI
+    // from the public suffix list (eg: *.ivy.example.co.uk -> example.co.uk).
+    //
+    // GET /domain/zone/* is required: certbot first looks for a zone named
+    // after the full domain (eg: ivy.example.com). OVH must answer 404 for it,
+    // not 403, for certbot to move on to the parent zone.
+    ovhTokenUrl: function (zones) {
+        var rules = [['GET', '/domain/zone/'], ['GET', '/domain/zone/*']];
+
+        Ext.Array.each(zones || [], function (zone) {
+            var base = '/domain/zone/' + zone;
+            rules.push(
+                ['GET',  base + '/'],
+                ['GET',  base + '/*'],
+                ['GET',  base + '/status'],
+                ['PUT',  base + '/*'],
+                ['POST', base + '/*'],
+                ['POST', base + '/record'],
+                ['POST',   base + '/refresh'],
+                ['DELETE', base + '/*']
+            );
+        });
+
+        return 'https://auth.eu.ovhcloud.com/api/createToken?' + Ext.Array.map(rules, function (rule) {
+            return rule[0] + '=' + encodeURIComponent(rule[1]);
+        }).join('&');
+    },
+
+    ovhTokenLink: function (zones) {
+        return '<a href="' + Ext.String.htmlEncode(this.ovhTokenUrl(zones)) + '" target="_blank">Create OVH API token</a>';
+    },
+
+    // A bare "*" is not a valid domain
+    hasBareWildcard: function (domainsValue) {
+        return Ext.Array.some(String(domainsValue || '').split(/[\s,]+/), function (domain) {
+            return /^\*\.?$/.test(domain);
+        });
+    },
+
+    updateOvhTokenLink: function (domainsValue) {
+        var fn = this;
+
+        clearTimeout(fn.ovhTokenTimer);
+        fn.ovhTokenTimer = setTimeout(function () {
+            if (!fn.win.down('#ovhTokenLink') || fn.hasBareWildcard(domainsValue)) { return; }
+
+            AS.ARC.ajax({
+                url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'zones' }),
+                method: 'post',
+                params: { domains: domainsValue || '' },
+                success: function (json) {
+                    var link = fn.win.down('#ovhTokenLink');
+                    if (link) { link.setValue(fn.ovhTokenLink(json.zones)); }
+                },
+                failure: function () {}
+            });
+        }, 500);
+    },
+
     /* ── Settings tab ───────────────────────────────────────────────────── */
     renderSettingsTab: function (cardPanel, json) {
         var fn         = this,
@@ -195,7 +256,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
             ovhItems = [{
                 xtype:  'displayfield',
                 itemId: 'ovhTokenLink',
-                value:  '<a href="https://auth.eu.ovhcloud.com/api/createToken" target="_blank">Create OVH API token</a>'
+                value:  fn.ovhTokenLink([])
             }, {
                 xtype:      'combo',
                 fieldLabel: AS.ARC.util.fontToBold('Endpoint'),
@@ -275,7 +336,15 @@ Ext.define('AS.ARC.apps.certbot.core', {
                     anchor:     '100%',
                     emptyText:  '*.example.com',
                     value:      json.domains || '',
-                    listeners:  { change: function () { fn.updateRenewButtonState(); } }
+                    validator:  function (value) {
+                        return fn.hasBareWildcard(value) ? _S('CERTBOT', 'ERR_DOMAINS_WILDCARD') : true;
+                    },
+                    listeners:  {
+                        change: function (field, value) {
+                            fn.updateOvhTokenLink(value);
+                            fn.updateRenewButtonState();
+                        }
+                    }
                 }, {
                     xtype:      'combo',
                     fieldLabel: AS.ARC.util.fontToBold(_S('CERTBOT', 'LABEL_PROVIDER')),
@@ -321,6 +390,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
         }));
 
         fn.updateRenewButtonState();
+        fn.updateOvhTokenLink(json.domains || '');
     },
 
     saveSettingsTab: function () {
@@ -332,6 +402,8 @@ Ext.define('AS.ARC.apps.certbot.core', {
             ovhAppKey   = fn.win.down('#ovhAppKey'),
             ovhAppSecret= fn.win.down('#ovhAppSecret'),
             ovhConsumerKey = fn.win.down('#ovhConsumerKey');
+
+        if (domains && !domains.isValid()) { return; }
 
         fn.win.el.mask(_S('COMMON', 'APPLYING'));
         AS.ARC.ajax({
@@ -367,6 +439,8 @@ Ext.define('AS.ARC.apps.certbot.core', {
             ovhAppKey   = fn.win.down('#ovhAppKey'),
             ovhAppSecret= fn.win.down('#ovhAppSecret'),
             ovhConsumerKey = fn.win.down('#ovhConsumerKey');
+
+        if (domains && !domains.isValid()) { return; }
 
         if (btnRenew) { btnRenew.disable(); }
 
