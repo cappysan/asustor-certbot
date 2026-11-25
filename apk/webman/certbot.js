@@ -193,8 +193,15 @@ Ext.define('AS.ARC.apps.certbot.core', {
     // GET /domain/zone/* is required: certbot first looks for a zone named
     // after the full domain (eg: ivy.example.com). OVH must answer 404 for it,
     // not 403, for certbot to move on to the parent zone.
-    ovhTokenUrl: function (zones) {
-        var rules = [['GET', '/domain/zone/'], ['GET', '/domain/zone/*']];
+    ovhTokenHosts: {
+        'ovh-eu': 'https://auth.eu.ovhcloud.com',
+        'ovh-ca': 'https://auth.ca.ovhcloud.com',
+        'ovh-us': 'https://auth.us.ovhcloud.com'
+    },
+
+    ovhTokenUrl: function (zones, endpoint) {
+        var rules = [['GET', '/domain/zone/'], ['GET', '/domain/zone/*']],
+            host  = this.ovhTokenHosts[endpoint] || this.ovhTokenHosts['ovh-eu'];
 
         Ext.Array.each(zones || [], function (zone) {
             var base = '/domain/zone/' + zone;
@@ -210,13 +217,21 @@ Ext.define('AS.ARC.apps.certbot.core', {
             );
         });
 
-        return 'https://auth.eu.ovhcloud.com/api/createToken?' + Ext.Array.map(rules, function (rule) {
+        return host + '/api/createToken?' + Ext.Array.map(rules, function (rule) {
             return rule[0] + '=' + encodeURIComponent(rule[1]);
         }).join('&');
     },
 
-    ovhTokenLink: function (zones) {
-        return '<a href="' + Ext.String.htmlEncode(this.ovhTokenUrl(zones)) + '" target="_blank">Create OVH API token</a>';
+    ovhTokenLink: function (zones, endpoint) {
+        return '<a href="' + Ext.String.htmlEncode(this.ovhTokenUrl(zones, endpoint)) + '" target="_blank">Create OVH API token</a>';
+    },
+
+    // Rebuild the link from the last known zones and the selected endpoint
+    refreshOvhTokenLink: function () {
+        var fn       = this,
+            link     = fn.win.down('#ovhTokenLink'),
+            endpoint = fn.win.down('#ovhEndpoint');
+        if (link) { link.setValue(fn.ovhTokenLink(fn.ovhZones || [], endpoint ? endpoint.getValue() : 'ovh-eu')); }
     },
 
     // A bare "*" is not a valid domain
@@ -238,8 +253,8 @@ Ext.define('AS.ARC.apps.certbot.core', {
                 method: 'post',
                 params: { domains: domainsValue || '' },
                 success: function (json) {
-                    var link = fn.win.down('#ovhTokenLink');
-                    if (link) { link.setValue(fn.ovhTokenLink(json.zones)); }
+                    fn.ovhZones = json.zones || [];
+                    fn.refreshOvhTokenLink();
                 },
                 failure: function () {}
             });
@@ -256,16 +271,19 @@ Ext.define('AS.ARC.apps.certbot.core', {
             ovhItems = [{
                 xtype:  'displayfield',
                 itemId: 'ovhTokenLink',
-                value:  fn.ovhTokenLink([])
+                value:  fn.ovhTokenLink([], json.ovh_endpoint || 'ovh-eu')
             }, {
                 xtype:      'combo',
                 fieldLabel: AS.ARC.util.fontToBold('Endpoint'),
                 labelWidth: labelWidth,
                 itemId:     'ovhEndpoint',
-                store:      ['ovh-eu'],
+                store:      ['ovh-eu', 'ovh-ca', 'ovh-us'],
                 editable:   false,
                 value:      json.ovh_endpoint || 'ovh-eu',
-                anchor:     '100%'
+                anchor:     '100%',
+                listeners:  {
+                    change: function () { fn.refreshOvhTokenLink(); }
+                }
             }, {
                 xtype:      'textfield',
                 fieldLabel: AS.ARC.util.fontToBold('Application Key'),
@@ -467,7 +485,11 @@ Ext.define('AS.ARC.apps.certbot.core', {
                     },
                     failure: function (json) {
                         fn.switchTab('settings');
-                        AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
+                        if (json && json.error_msg) {
+                            AS.ARC.msgWindow.show({ parentWin: fn.win, title: _S('COMMON', 'WARNING'), width: 500, height: 200, iconType: 'warn', asItems: [{ xtype: 'displayfield', value: Ext.String.htmlEncode(json.error_msg) }], fbar: [{ text: _S('COMMON', 'OK'), handler: function () { this.up('window').close(); } }] });
+                        } else {
+                            AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
+                        }
                     }
                 });
             },

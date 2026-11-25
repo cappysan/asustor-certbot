@@ -1,11 +1,13 @@
 #!/usr/local/bin/python3
 # Certbot CGI
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from urllib.parse import parse_qs
 
@@ -20,6 +22,14 @@ TOKEN_FILE   = '/usr/local/AppCentral/cappysan-certbot/random'
 CONTROL_DIR  = '/usr/local/AppCentral/cappysan-certbot/CONTROL'
 CERTBOT_BIN  = '/usr/local/AppCentral/cappysan-certbot/letsencrypt/bin/certbot'
 OPENSSL_BIN  = '/usr/builtin/bin/openssl'
+
+# ovh-us: https://support.us.ovhcloud.com/hc/en-us/articles/360018130839
+# Note: certbot's OVH provider (lexicon) uses https://api.ovhcloud.com/1.0
+OVH_ENDPOINTS = {
+    'ovh-eu': 'https://eu.api.ovh.com/1.0',
+    'ovh-ca': 'https://ca.api.ovh.com/1.0',
+    'ovh-us': 'https://api.us.ovhcloud.com/1.0',
+}
 
 PSL_URL      = 'https://publicsuffix.org/list/public_suffix_list.dat'
 PSL_CACHE    = os.path.join(CFG_DIR, '.cache', 'public_suffix_list.dat')
@@ -280,7 +290,75 @@ def set_settings(params):
     return {'success': True}
 
 
+# --- OVH pre-check ----------------------------------------------------------
+
+def ovh_get(endpoint, app_key, app_secret, consumer_key, path):
+    """Signed GET request to the OVH API. Returns (status, decoded json or text)."""
+    base = OVH_ENDPOINTS[endpoint]
+    with urllib.request.urlopen(base + '/auth/time', timeout=10) as r:
+        timestamp = r.read().decode().strip()
+
+    url = base + path
+    signature = '$1$' + hashlib.sha1('+'.join([app_secret, consumer_key, 'GET', url, '', timestamp]).encode()).hexdigest()
+    req = urllib.request.Request(url, headers={
+        'X-Ovh-Application': app_key,
+        'X-Ovh-Consumer':    consumer_key,
+        'X-Ovh-Timestamp':   timestamp,
+        'X-Ovh-Signature':   signature,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            status, body = r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read().decode(errors='replace')
+    try:
+        return status, json.loads(body)
+    except ValueError:
+        return status, body
+
+
+def check_ovh():
+    """Verify the OVH credentials with GET /domain/zone/ before running certbot."""
+    provider_conf = os.path.join(CFG_DIR, 'ovh.conf')
+    creds_file    = provider_conf if os.path.isfile(provider_conf) else os.path.join(CFG_DIR, 'credentials.conf')
+
+    endpoint     = read_creds(creds_file, 'dns_ovh_endpoint') or 'ovh-eu'
+    app_key      = read_creds(creds_file, 'dns_ovh_application_key')
+    app_secret   = read_creds(creds_file, 'dns_ovh_application_secret')
+    consumer_key = read_creds(creds_file, 'dns_ovh_consumer_key')
+
+    if endpoint not in OVH_ENDPOINTS:
+        return f'Unknown OVH endpoint: {endpoint}'
+    if not (app_key and app_secret and consumer_key):
+        return 'OVH credentials are incomplete: application key, application secret and consumer key are required.'
+
+    try:
+        status, body = ovh_get(endpoint, app_key, app_secret, consumer_key, '/domain/zone/')
+    except Exception as e:
+        return f'Could not reach the OVH API ({endpoint}): {e}'
+
+    message = body.get('message', '') if isinstance(body, dict) else str(body).strip()
+    if status in (401, 403):
+        return f'OVH API refused the credentials (HTTP {status}): {message}'
+    if status != 200 or not isinstance(body, list):
+        return f'OVH API error (HTTP {status}): {message}'
+
+    # Every configured domain must belong to a zone of this OVH account
+    domains = split_domains(read_file(os.path.join(CFG_DIR, 'domains.conf')))
+    zones = get_zones({'domains': ','.join(domains)}).get('zones', [])
+    missing = [z for z in zones if z not in body]
+    if missing:
+        available = ', '.join(body) or 'none'
+        return f'DNS zone not found in this OVH account: {", ".join(missing)}. Zones available: {available}.'
+    return None
+
+
 def renew():
+    if read_file(os.path.join(CFG_DIR, 'provider.conf')).strip() == 'ovh':
+        error = check_ovh()
+        if error:
+            return {'success': False, 'error_msg': error}
+
     try:
         proc = subprocess.run(
             [os.path.join(CONTROL_DIR, 'certbot-renew')],
