@@ -32,6 +32,14 @@ for as_dir in /share/Configuration/*/deps.d/certbot/renewal-hooks/; do
   fi
 done
 
+# run-parts only runs executable files. The APK files are not executable,
+# so set the executable bit here. Hidden files (eg: .placeholder) are skipped.
+for as_dir in pre deploy post; do
+  if test -d "${APKG_CFG_DIR}/letsencrypt/renewal-hooks/${as_dir}"; then
+    find "${APKG_CFG_DIR}/letsencrypt/renewal-hooks/${as_dir}" -type f ! -name '.*' -exec chmod 755 {} \;
+  fi
+done
+
 # Permissions
 # ===========
 # Ensure some permission limits on the files that may contain some tokens

@@ -7,6 +7,8 @@ _AS_STRINGS.CERTBOT.APP_TITLE           = 'Certbot';
 _AS_STRINGS.CERTBOT.TAB_CERTIFICATE     = 'Certificate';
 _AS_STRINGS.CERTBOT.TAB_SETTINGS        = 'Settings';
 _AS_STRINGS.CERTBOT.LABEL_DOMAINS       = 'Domains';
+_AS_STRINGS.CERTBOT.WARN_KEYS_PLAINTEXT = '<span style="color:#a32d2d;">Warning: The keys are stored in plaintext.</span>';
+_AS_STRINGS.CERTBOT.HINT_SECRET_UNCHANGED = 'Unchanged. Type a new secret to replace it';
 _AS_STRINGS.CERTBOT.ERR_DOMAINS_WILDCARD = '"*" is not a valid domain. Use a wildcard such as *.example.com';
 _AS_STRINGS.CERTBOT.LABEL_PROVIDER      = 'Provider';
 _AS_STRINGS.CERTBOT.LABEL_CMDLINE       = 'Extra arguments';

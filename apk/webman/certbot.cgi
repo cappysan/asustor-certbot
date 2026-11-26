@@ -167,11 +167,26 @@ def get_zones(params):
 
     rules = load_psl()
     zones = []
+    subdomains = []
     for domain in domains:
-        zone = registered_domain(re.sub(r'^\*\.', '', domain), rules)
-        if zone and re.match(r'^[a-z0-9.-]+$', zone) and zone not in zones:
+        name = re.sub(r'^\*\.', '', domain).lower().rstrip('.')
+        zone = registered_domain(name, rules)
+        if not zone or not re.match(r'^[a-z0-9.-]+$', zone):
+            continue
+        if zone not in zones:
             zones.append(zone)
-    return {'success': True, 'zones': zones, 'psl': rules is not None}
+
+        # certbot looks for a zone named after each parent of the domain,
+        # longest first, until it finds the real zone. eg: for
+        # *.a.b.example.com it tries a.b.example.com, b.example.com, then
+        # example.com. Each lookup that is not the real zone must be allowed,
+        # so that OVH answers 404 and not 403.
+        labels = name.split('.')
+        for i in range(len(labels) - len(zone.split('.'))):
+            sub = '.'.join(labels[i:])
+            if sub not in subdomains and re.match(r'^[a-z0-9.-]+$', sub):
+                subdomains.append(sub)
+    return {'success': True, 'zones': zones, 'subdomains': subdomains, 'psl': rules is not None}
 
 
 def get_token():
@@ -241,7 +256,8 @@ def get_settings():
     if provider == 'ovh':
         result['ovh_endpoint']           = read_creds(creds_file, 'dns_ovh_endpoint') or 'ovh-eu'
         result['ovh_application_key']    = read_creds(creds_file, 'dns_ovh_application_key')
-        result['ovh_application_secret'] = read_creds(creds_file, 'dns_ovh_application_secret')
+        # Never send the secret back to the browser, only whether it is set
+        result['ovh_application_secret_set'] = bool(read_creds(creds_file, 'dns_ovh_application_secret'))
         result['ovh_consumer_key']       = read_creds(creds_file, 'dns_ovh_consumer_key')
 
     return result
@@ -279,6 +295,9 @@ def set_settings(params):
     # Write provider credentials to <provider>.conf
     if provider == 'ovh':
         ovh_conf = os.path.join(CFG_DIR, 'ovh.conf')
+        # An empty secret means "unchanged": keep the current one
+        if not ovh_application_secret and os.path.isfile(ovh_conf):
+            ovh_application_secret = read_creds(ovh_conf, 'dns_ovh_application_secret')
         with open(ovh_conf, 'w') as f:
             f.write('# OVH API credentials used by Certbot\n')
             f.write(f'dns_ovh_endpoint = {ovh_endpoint}\n')

@@ -190,30 +190,33 @@ Ext.define('AS.ARC.apps.certbot.core', {
     // DNS zones of the configured domains. The zones are computed by the CGI
     // from the public suffix list (eg: *.ivy.example.co.uk -> example.co.uk).
     //
-    // GET /domain/zone/* is required: certbot first looks for a zone named
-    // after the full domain (eg: ivy.example.com). OVH must answer 404 for it,
-    // not 403, for certbot to move on to the parent zone.
+    // For subdomains (eg: ivy.example.com), certbot first looks for a zone
+    // named after the subdomain with GET /domain/zone/<subdomain>/status.
+    // That call must be allowed so that OVH answers 404, not 403, and certbot
+    // moves on to the parent zone.
     ovhTokenHosts: {
         'ovh-eu': 'https://auth.eu.ovhcloud.com',
         'ovh-ca': 'https://auth.ca.ovhcloud.com',
         'ovh-us': 'https://auth.us.ovhcloud.com'
     },
 
-    ovhTokenUrl: function (zones, endpoint) {
-        var rules = [['GET', '/domain/zone/'], ['GET', '/domain/zone/*']],
+    ovhTokenUrl: function (zones, subdomains, endpoint) {
+        var rules = [['GET', '/domain/zone/']],
             host  = this.ovhTokenHosts[endpoint] || this.ovhTokenHosts['ovh-eu'];
+
+        Ext.Array.each(subdomains || [], function (sub) {
+            rules.push(['GET', '/domain/zone/' + sub + '/status']);
+        });
 
         Ext.Array.each(zones || [], function (zone) {
             var base = '/domain/zone/' + zone;
             rules.push(
-                ['GET',  base + '/'],
-                ['GET',  base + '/*'],
-                ['GET',  base + '/status'],
-                ['PUT',  base + '/*'],
-                ['POST', base + '/*'],
-                ['POST', base + '/record'],
+                ['GET',    base + '/status'],
+                ['GET',    base + '/record'],
+                ['GET',    base + '/record/*'],
+                ['POST',   base + '/record'],
                 ['POST',   base + '/refresh'],
-                ['DELETE', base + '/*']
+                ['DELETE', base + '/record/*']
             );
         });
 
@@ -222,8 +225,8 @@ Ext.define('AS.ARC.apps.certbot.core', {
         }).join('&');
     },
 
-    ovhTokenLink: function (zones, endpoint) {
-        return '<a href="' + Ext.String.htmlEncode(this.ovhTokenUrl(zones, endpoint)) + '" target="_blank">Create OVH API token</a>';
+    ovhTokenLink: function (zones, subdomains, endpoint) {
+        return '<a href="' + Ext.String.htmlEncode(this.ovhTokenUrl(zones, subdomains, endpoint)) + '" target="_blank">Create OVH API token</a>';
     },
 
     // Rebuild the link from the last known zones and the selected endpoint
@@ -231,7 +234,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
         var fn       = this,
             link     = fn.win.down('#ovhTokenLink'),
             endpoint = fn.win.down('#ovhEndpoint');
-        if (link) { link.setValue(fn.ovhTokenLink(fn.ovhZones || [], endpoint ? endpoint.getValue() : 'ovh-eu')); }
+        if (link) { link.setValue(fn.ovhTokenLink(fn.ovhZones || [], fn.ovhSubdomains || [], endpoint ? endpoint.getValue() : 'ovh-eu')); }
     },
 
     // A bare "*" is not a valid domain
@@ -241,9 +244,36 @@ Ext.define('AS.ARC.apps.certbot.core', {
         });
     },
 
-    updateOvhTokenLink: function (domainsValue) {
-        var fn = this;
+    // Zones computed in the browser, used until the CGI answers (or if it
+    // fails). Assumes a single-label public suffix (eg: example.com).
+    localOvhZones: function (domainsValue) {
+        var zones = [], subdomains = [];
 
+        Ext.Array.each(String(domainsValue || '').split(/[\s,]+/), function (domain) {
+            var labels = domain.toLowerCase().replace(/^\*\./, '').replace(/\.$/, '').split('.'),
+                zone, i, sub;
+            if (labels.length < 2 || !/^[a-z0-9.-]+$/.test(labels.join('.'))) { return; }
+            zone = labels.slice(-2).join('.');
+            Ext.Array.include(zones, zone);
+            for (i = 0; i < labels.length - 2; i++) {
+                sub = labels.slice(i).join('.');
+                Ext.Array.include(subdomains, sub);
+            }
+        });
+        return { zones: zones, subdomains: subdomains };
+    },
+
+    updateOvhTokenLink: function (domainsValue) {
+        var fn    = this,
+            local = fn.localOvhZones(domainsValue);
+
+        // Update the link right away from the field value
+        fn.ovhDomainsValue = domainsValue || '';
+        fn.ovhZones        = local.zones;
+        fn.ovhSubdomains   = local.subdomains;
+        fn.refreshOvhTokenLink();
+
+        // Then refine it with the public suffix list
         clearTimeout(fn.ovhTokenTimer);
         fn.ovhTokenTimer = setTimeout(function () {
             if (!fn.win.down('#ovhTokenLink') || fn.hasBareWildcard(domainsValue)) { return; }
@@ -253,7 +283,10 @@ Ext.define('AS.ARC.apps.certbot.core', {
                 method: 'post',
                 params: { domains: domainsValue || '' },
                 success: function (json) {
-                    fn.ovhZones = json.zones || [];
+                    // Ignore answers for a previous value of the field
+                    if ((domainsValue || '') !== fn.ovhDomainsValue || !json || !json.zones) { return; }
+                    fn.ovhZones      = json.zones;
+                    fn.ovhSubdomains = json.subdomains || [];
                     fn.refreshOvhTokenLink();
                 },
                 failure: function () {}
@@ -271,7 +304,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
             ovhItems = [{
                 xtype:  'displayfield',
                 itemId: 'ovhTokenLink',
-                value:  fn.ovhTokenLink([], json.ovh_endpoint || 'ovh-eu')
+                value:  fn.ovhTokenLink([], [], json.ovh_endpoint || 'ovh-eu')
             }, {
                 xtype:      'combo',
                 fieldLabel: AS.ARC.util.fontToBold('Endpoint'),
@@ -297,7 +330,10 @@ Ext.define('AS.ARC.apps.certbot.core', {
                 fieldLabel: AS.ARC.util.fontToBold('Application Secret'),
                 labelWidth: labelWidth,
                 itemId:     'ovhAppSecret',
-                value:      json.ovh_application_secret || '',
+                inputType:  'password',
+                value:      '',
+                emptyText:  json.ovh_application_secret_set ? _S('CERTBOT', 'HINT_SECRET_UNCHANGED') : '',
+                secretSet:  !!json.ovh_application_secret_set,
                 anchor:     '100%',
                 listeners:  { change: function () { fn.updateRenewButtonState(); } }
             }, {
@@ -307,6 +343,11 @@ Ext.define('AS.ARC.apps.certbot.core', {
                 itemId:     'ovhConsumerKey',
                 value:      json.ovh_consumer_key || '',
                 anchor:     '100%'
+            }, {
+                xtype:      'displayfield',
+                labelWidth: labelWidth,
+                hideLabel:  true,
+                value:      _S('CERTBOT', 'WARN_KEYS_PLAINTEXT')
             }];
         }
 
@@ -512,7 +553,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
 
         var domainsVal = domains     ? domains.getValue()     : '',
             keyVal      = ovhAppKey    ? ovhAppKey.getValue()    : '',
-            secretVal   = ovhAppSecret ? ovhAppSecret.getValue() : '';
+            secretVal   = ovhAppSecret ? (ovhAppSecret.getValue() || ovhAppSecret.secretSet) : '';
 
         if (!domainsVal || !keyVal || !secretVal) {
             btnRenew.disable();
