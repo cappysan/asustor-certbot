@@ -14,9 +14,20 @@
 cd ${APKG_CFG_DIR:-/nonexistent} || exit 1
 . ${APKG_PKG_DIR}/env
 
-if test "x${RENEWED_LINEAGE}" == "x"; then
-  logger "[${WHAT}] Skipping 01-zip hook, RENEWED_LINEAGE is not set"
-  exit 1
+# Certbot only sets RENEWED_LINEAGE for deploy hooks. Otherwise, use the
+# certificate of the first domain of domains.conf: certbot names its folder
+# after it (without "*."), adding "-0001", "-0002"... when the domains
+# change. Use the most recent one.
+if test "x${RENEWED_LINEAGE}" = "x"; then
+  as_name=$(head -n 1 domains.conf 2>/dev/null | cut -d, -f1 | sed 's/^\*\.//' | tr -d ' \r')
+  if test -n "${as_name}"; then
+    RENEWED_LINEAGE=$(ls -1td ${APKG_CFG_DIR}/letsencrypt/live/${as_name} ${APKG_CFG_DIR}/letsencrypt/live/${as_name}-[0-9]* 2>/dev/null | head -n 1)
+  fi
+fi
+
+if test "x${RENEWED_LINEAGE}" = "x"; then
+  logger "[${WHAT}] Skipping 01-zip hook, no Let's Encrypt certificate found"
+  exit 0
 elif test -e "${RENEWED_LINEAGE}"/privkey.pem; then
   true
 else

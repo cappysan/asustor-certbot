@@ -35,7 +35,9 @@ CMDLINE_FILE    = os.path.join(APKG_CFG_DIR, 'cmdline.conf')
 LETSENCRYPT_DIR = os.path.join(APKG_CFG_DIR, 'letsencrypt')
 CERTBOT_LOG     = '/tmp/certbot.log'
 START_HOOK      = os.path.join(APKG_PKG_DIR, 'CONTROL', 'start-hook.sh')
-DOWNLOAD_HOOK   = os.path.join(APKG_PKG_DIR, 'deps.d', 'certbot', 'renewal-hooks', 'post', '05-download')
+ZIP_FILE        = os.path.join(APKG_CFG_DIR, 'certificates.zip')
+ZIP_HOOK        = os.path.join(LETSENCRYPT_DIR, 'renewal-hooks', 'post', '01-zip')
+DOWNLOAD_HOOK   = os.path.join(LETSENCRYPT_DIR, 'renewal-hooks', 'post', '05-download')
 
 EXTRA_ARGS = sys.argv[1:]
 
@@ -158,7 +160,19 @@ def init_certificate():
     else:
         log(f'[{WHAT}] Requesting new certificate: Failure')
 
+    refresh_download()
     return ok
+
+
+def refresh_download():
+    """Create certificates.zip if missing, and refresh the secure download link."""
+    hooks = [DOWNLOAD_HOOK] if os.path.isfile(ZIP_FILE) else [ZIP_HOOK, DOWNLOAD_HOOK]
+    for hook in hooks:
+        if os.path.isfile(hook):
+            try:
+                subprocess.run([hook], check=False)
+            except Exception:
+                pass
 
 
 def renew_certificate():
@@ -184,13 +198,7 @@ def renew_certificate():
     else:
         log(f'[{WHAT}] Renewing certificate: Failure')
 
-    # Refresh the secure download link
-    if os.path.isfile(DOWNLOAD_HOOK):
-        try:
-            subprocess.run([DOWNLOAD_HOOK], check=False)
-        except Exception:
-            pass
-
+    refresh_download()
     return ok
 
 
