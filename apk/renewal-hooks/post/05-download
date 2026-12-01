@@ -11,10 +11,11 @@
 # via ssh or shared mount
 #
 . /usr/local/AppCentral/cappysan-certbot/.env.install
-cd ${APKG_CFG_DIR:-/nonexistent} || exit 1
+DATA_DIR=${DATA_DIR:-$(/usr/local/bin/python3 ${APKG_PKG_DIR}/CONTROL/settings.py data-dir)} || exit 1
+cd ${DATA_DIR:-/nonexistent} || exit 1
 . ${APKG_PKG_DIR}/env
 
-if test ! -f ${APKG_CFG_DIR}/certificates.zip; then
+if test ! -f ${DATA_DIR}/certificates.zip; then
   exit 0
 fi
 
@@ -22,6 +23,6 @@ mkdir -p /usr/builtin/webman/portal/downloads
 rm -f /usr/builtin/webman/portal/downloads/*-certificates.zip || true
 random=$(tr -dc A-Za-z0-9 </dev/urandom | head -c 16)
 
-ln -sf -T ${APKG_CFG_DIR}/certificates.zip /usr/builtin/webman/portal/downloads/${random}-certificates.zip
+ln -sf -T ${DATA_DIR}/certificates.zip /usr/builtin/webman/portal/downloads/${random}-certificates.zip
 echo "${random}" > ${APKG_PKG_DIR}/random
 exit 0

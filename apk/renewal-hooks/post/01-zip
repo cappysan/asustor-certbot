@@ -11,17 +11,18 @@
 # via ssh or shared mount
 #
 . /usr/local/AppCentral/cappysan-certbot/.env.install
-cd ${APKG_CFG_DIR:-/nonexistent} || exit 1
+DATA_DIR=${DATA_DIR:-$(/usr/local/bin/python3 ${APKG_PKG_DIR}/CONTROL/settings.py data-dir)} || exit 1
+cd ${DATA_DIR:-/nonexistent} || exit 1
 . ${APKG_PKG_DIR}/env
 
 # Certbot only sets RENEWED_LINEAGE for deploy hooks. Otherwise, use the
-# certificate of the first domain of domains.conf: certbot names its folder
+# certificate of the first domain of the settings: certbot names its folder
 # after it (without "*."), adding "-0001", "-0002"... when the domains
 # change. Use the most recent one.
 if test "x${RENEWED_LINEAGE}" = "x"; then
-  as_name=$(head -n 1 domains.conf 2>/dev/null | cut -d, -f1 | sed 's/^\*\.//' | tr -d ' \r')
+  as_name=$(/usr/local/bin/python3 ${APKG_PKG_DIR}/CONTROL/settings.py get domains 2>/dev/null | cut -d, -f1 | sed 's/^\*\.//' | tr -d ' \r')
   if test -n "${as_name}"; then
-    RENEWED_LINEAGE=$(ls -1td ${APKG_CFG_DIR}/letsencrypt/live/${as_name} ${APKG_CFG_DIR}/letsencrypt/live/${as_name}-[0-9]* 2>/dev/null | head -n 1)
+    RENEWED_LINEAGE=$(ls -1td ${DATA_DIR}/letsencrypt/live/${as_name} ${DATA_DIR}/letsencrypt/live/${as_name}-[0-9]* 2>/dev/null | head -n 1)
   fi
 fi
 
@@ -40,14 +41,14 @@ logger "[${WHAT}] Running 01-zip hook..."
 export PATH=$PATH:/usr/builtin/bin/
 
 # Zip the keys, and add last_run if the latter exists
-rm -f ${APKG_CFG_DIR}/certificates.zip 2>/dev/null
+rm -f ${DATA_DIR}/certificates.zip 2>/dev/null
 if test -f last_run; then
-  zip ${APKG_CFG_DIR}/certificates.zip last_run
+  zip ${DATA_DIR}/certificates.zip last_run
 fi
-(cd "${RENEWED_LINEAGE}" && zip ${APKG_CFG_DIR}/certificates.zip cert.pem chain.pem fullchain.pem privkey.pem)
+(cd "${RENEWED_LINEAGE}" && zip ${DATA_DIR}/certificates.zip cert.pem chain.pem fullchain.pem privkey.pem)
 
-chown admin:root ${APKG_CFG_DIR}/certificates.zip
-chmod 640 ${APKG_CFG_DIR}/certificates.zip
+chown admin:root ${DATA_DIR}/certificates.zip
+chmod 640 ${DATA_DIR}/certificates.zip
 
 logger "[${WHAT}] Generated zip file"
 exit 0

@@ -11,3 +11,9 @@
 .certbot-btn-white:hover {
     background-color: #f5f5f5 !important;
 }
+
+.certbot-readonly .x-form-field {
+    background-color: #f5f5f5 !important;
+    color: #666 !important;
+    cursor: default !important;
+}

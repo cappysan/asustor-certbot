@@ -11,16 +11,17 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs
 
+sys.path.insert(0, '/usr/local/AppCentral/cappysan-certbot/CONTROL')
+import settings  # noqa: E402
+
+
 REQUEST_METHOD = os.environ.get('REQUEST_METHOD', '')
 QUERY_STRING   = os.environ.get('QUERY_STRING', '')
 CONTENT_LENGTH = os.environ.get('CONTENT_LENGTH', '')
-APKG_CFG_DIR   = os.environ.get('APKG_CFG_DIR', '')
 
-CFG_DIR      = APKG_CFG_DIR or '/share/Configuration/certbot'
 CERT_FILE    = '/usr/builtin/etc/certificate/ssl.crt'
 TOKEN_FILE   = '/usr/local/AppCentral/cappysan-certbot/random'
 CONTROL_DIR  = '/usr/local/AppCentral/cappysan-certbot/CONTROL'
-CERTBOT_BIN  = '/usr/local/AppCentral/cappysan-certbot/letsencrypt/bin/certbot'
 OPENSSL_BIN  = '/usr/builtin/bin/openssl'
 
 # ovh-us: https://support.us.ovhcloud.com/hc/en-us/articles/360018130839
@@ -32,7 +33,7 @@ OVH_ENDPOINTS = {
 }
 
 PSL_URL      = 'https://publicsuffix.org/list/public_suffix_list.dat'
-PSL_CACHE    = os.path.join(CFG_DIR, '.cache', 'public_suffix_list.dat')
+PSL_CACHE    = '/usr/local/AppCentral/cappysan-certbot/.cache/public_suffix_list.dat'
 
 
 def get_params():
@@ -69,18 +70,6 @@ def read_file(path, default=''):
             return f.read()
     except Exception:
         return default
-
-
-def read_creds(path, key):
-    try:
-        with open(path) as f:
-            for line in f:
-                m = re.match(r'^\s*' + re.escape(key) + r'\s*=\s*(.+)', line)
-                if m:
-                    return m.group(1).strip()
-    except Exception:
-        pass
-    return ''
 
 
 def is_bare_wildcard(domain):
@@ -193,22 +182,9 @@ def get_token():
     return read_file(TOKEN_FILE, '').strip()
 
 
-def get_certbot_certificates():
-    env = dict(os.environ)
-    env.setdefault('PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
-    try:
-        proc = subprocess.run(
-            [CERTBOT_BIN, 'certificates'],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False, env=env
-        )
-        return proc.stdout or ''
-    except Exception as e:
-        return f'Error running certbot certificates: {e}'
-
-
 def get_certificate():
     proc = subprocess.run(
-        [OPENSSL_BIN, 'x509', '-in', CERT_FILE, '-noout', '-subject', '-issuer', '-dates'],
+        [OPENSSL_BIN, 'x509', '-in', CERT_FILE, '-noout', '-subject', '-issuer', '-dates', '-serial', '-text'],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
     )
     raw = proc.stdout or ''
@@ -223,6 +199,11 @@ def get_certificate():
     issuer_line = find(r'issuer=(.+)')
     m2          = re.search(r'CN\s*=\s*([^,/\n]+)', issuer_line)
     issuer      = m2.group(1).strip() if m2 else issuer_line
+    serial      = find(r'serial=(.+)')
+
+    # Subject Alternative Name: "DNS:example.com, DNS:*.example.com"
+    m3          = re.search(r'X509v3 Subject Alternative Name:.*\n\s*(.+)', raw)
+    identifiers = ', '.join(re.sub(r'^[A-Za-z ]+:', '', i.strip()) for i in m3.group(1).split(',')) if m3 else ''
 
     return {
         'success':              True,
@@ -230,82 +211,50 @@ def get_certificate():
         'cn':                    cn,
         'not_before':            not_before,
         'not_after':             not_after,
+        'serial':                serial,
+        'identifiers':           identifiers,
         'token':                 get_token(),
-        'certbot_certificates':  get_certbot_certificates(),
     }
 
 
 def get_settings():
-    domains  = read_file(os.path.join(CFG_DIR, 'domains.conf')).strip()
-    provider = read_file(os.path.join(CFG_DIR, 'provider.conf')).strip() or 'ovh'
-    cmdline  = read_file(os.path.join(CFG_DIR, 'cmdline.conf')).strip()
+    values   = settings.get_all()
+    provider = values.get('provider', '')
 
-    provider_conf = os.path.join(CFG_DIR, f'{provider}.conf')
-    creds_file    = provider_conf if os.path.isfile(provider_conf) else os.path.join(CFG_DIR, 'credentials.conf')
-    default_cmdline = f'--dns-{provider} --dns-{provider}-credentials {creds_file}'
-
-    result = {
+    return {
         'success':         True,
-        'domains':         domains,
+        'domains':         values.get('domains', ''),
         'provider':        provider,
-        'cmdline':         cmdline,
-        'default_cmdline': default_cmdline,
+        'cmdline':         values.get('cmdline', ''),
         'token':           get_token(),
-    }
-
-    if provider == 'ovh':
-        result['ovh_endpoint']           = read_creds(creds_file, 'dns_ovh_endpoint') or 'ovh-eu'
-        result['ovh_application_key']    = read_creds(creds_file, 'dns_ovh_application_key')
+        'endpoint':               values.get('dns_endpoint', ''),
+        'application_key':        values.get('dns_application_key', ''),
         # Never send the secret back to the browser, only whether it is set
-        result['ovh_application_secret_set'] = bool(read_creds(creds_file, 'dns_ovh_application_secret'))
-        result['ovh_consumer_key']       = read_creds(creds_file, 'dns_ovh_consumer_key')
-
-    return result
+        'application_secret_set': bool(values.get('dns_application_secret')),
+        'consumer_key':           values.get('dns_consumer_key', ''),
+    }
 
 
 def set_settings(params):
-    domains                = param(params, 'domains')
-    provider               = param(params, 'provider')
-    cmdline                = param(params, 'cmdline')
-    ovh_endpoint           = param(params, 'ovh_endpoint') or 'ovh-eu'
-    ovh_application_key    = param(params, 'ovh_application_key')
-    ovh_application_secret = param(params, 'ovh_application_secret')
-    ovh_consumer_key       = param(params, 'ovh_consumer_key')
+    domains = param(params, 'domains')
 
     if any(is_bare_wildcard(d) for d in split_domains(domains)):
         return {'success': False, 'error_msg': '"*" is not a valid domain'}
 
-    os.makedirs(CFG_DIR, exist_ok=True)
+    settings.set_values({
+        'domains':  ','.join(split_domains(domains)),
+        'provider': param(params, 'provider'),
+        'cmdline':  param(params, 'cmdline'),
+    })
+    return {'success': True}
 
-    domains_normalized = domains.replace(' ', ',')
-    with open(os.path.join(CFG_DIR, 'domains.conf'), 'w') as f:
-        f.write(domains_normalized + '\n')
 
-    with open(os.path.join(CFG_DIR, 'provider.conf'), 'w') as f:
-        f.write(provider + '\n')
-
-    # cmdline.conf: write if non-empty, remove if empty
-    cmdline_path = os.path.join(CFG_DIR, 'cmdline.conf')
-    if cmdline:
-        with open(cmdline_path, 'w') as f:
-            f.write(cmdline + '\n')
-    elif os.path.exists(cmdline_path):
-        os.remove(cmdline_path)
-
-    # Write provider credentials to <provider>.conf
-    if provider == 'ovh':
-        ovh_conf = os.path.join(CFG_DIR, 'ovh.conf')
-        # An empty secret means "unchanged": keep the current one
-        if not ovh_application_secret and os.path.isfile(ovh_conf):
-            ovh_application_secret = read_creds(ovh_conf, 'dns_ovh_application_secret')
-        with open(ovh_conf, 'w') as f:
-            f.write('# OVH API credentials used by Certbot\n')
-            f.write(f'dns_ovh_endpoint = {ovh_endpoint}\n')
-            f.write(f'dns_ovh_application_key = {ovh_application_key}\n')
-            f.write(f'dns_ovh_application_secret = {ovh_application_secret}\n')
-            f.write(f'dns_ovh_consumer_key = {ovh_consumer_key}\n')
-        os.chmod(ovh_conf, 0o600)
-
+def set_credentials(params):
+    """Save the provider and its credentials, from the provider popup."""
+    provider = param(params, 'provider')
+    if provider not in settings.PROVIDER_KEYS:
+        return {'success': False, 'error_msg': f'Unknown provider: {provider}'}
+    settings.set_credentials(provider, {name: param(params, name) for name in settings.PROVIDER_KEYS[provider]})
     return {'success': True}
 
 
@@ -338,13 +287,11 @@ def ovh_get(endpoint, app_key, app_secret, consumer_key, path):
 
 def check_ovh():
     """Verify the OVH credentials with GET /domain/zone/ before running certbot."""
-    provider_conf = os.path.join(CFG_DIR, 'ovh.conf')
-    creds_file    = provider_conf if os.path.isfile(provider_conf) else os.path.join(CFG_DIR, 'credentials.conf')
-
-    endpoint     = read_creds(creds_file, 'dns_ovh_endpoint') or 'ovh-eu'
-    app_key      = read_creds(creds_file, 'dns_ovh_application_key')
-    app_secret   = read_creds(creds_file, 'dns_ovh_application_secret')
-    consumer_key = read_creds(creds_file, 'dns_ovh_consumer_key')
+    values       = settings.get_all()
+    endpoint     = values.get('dns_endpoint') or 'ovh-eu'
+    app_key      = values.get('dns_application_key', '')
+    app_secret   = values.get('dns_application_secret', '')
+    consumer_key = values.get('dns_consumer_key', '')
 
     if endpoint not in OVH_ENDPOINTS:
         return f'Unknown OVH endpoint: {endpoint}'
@@ -363,7 +310,7 @@ def check_ovh():
         return f'OVH API error (HTTP {status}): {message}'
 
     # Every configured domain must belong to a zone of this OVH account
-    domains = split_domains(read_file(os.path.join(CFG_DIR, 'domains.conf')))
+    domains = split_domains(settings.get('domains'))
     zones = get_zones({'domains': ','.join(domains)}).get('zones', [])
     missing = [z for z in zones if z not in body]
     if missing:
@@ -372,15 +319,15 @@ def check_ovh():
     return None
 
 
-def renew():
-    if read_file(os.path.join(CFG_DIR, 'provider.conf')).strip() == 'ovh':
+def renew(force=False):
+    if settings.get('provider').strip() == 'ovh':
         error = check_ovh()
         if error:
             return {'success': False, 'error_msg': error}
 
     try:
         proc = subprocess.run(
-            [os.path.join(CONTROL_DIR, 'certbot-renew')],
+            [os.path.join(CONTROL_DIR, 'certbot-renew')] + (['--force-renewal'] if force else []),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
     except Exception as e:
@@ -408,8 +355,11 @@ elif ACT == 'set':
     else:
         respond({'success': True})
 
+elif ACT == 'credentials':
+    respond(set_credentials(PARAMS))
+
 elif ACT == 'renew':
-    respond(renew())
+    respond(renew(param(PARAMS, 'force') == '1'))
 
 elif ACT == 'zones':
     respond(get_zones(PARAMS))

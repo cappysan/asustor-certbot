@@ -8,7 +8,8 @@
 #
 #   VERSION          new version, passed to "git bump" (e.g.: 5.2.2-r110)
 #
-#   -n, --dry-run    print the commands instead of running them
+#   -n, --dry-run    print the commands instead of running them, except the
+#                    pre-commit check which is run
 #   -h, --help       show this help
 #
 # Settings are read from the [tool.release] section of pyproject.toml:
@@ -155,14 +156,10 @@ step_precommit() {
   info "Preparing release"
   run pre-commit autoupdate
   # pre-commit fails when its hooks modify files: run it again to check the
-  # modified files pass.
-  if test "${DRY_RUN}" -eq 0; then
-    echo "+ make pc"
-    make pc || { echo "  pre-commit modified files, running it again"; make pc; } \
-      || die "pre-commit fails"
-  else
-    run make pc
-  fi
+  # modified files pass. Also run during a dry run: it is the check of the release.
+  echo "+ make pc"
+  make pc || { echo "  pre-commit modified files, running it again"; make pc; } \
+    || die "pre-commit fails"
   sync_answers
   if test -n "$(git status --porcelain --untracked-files=no)"; then
     run git add --update
@@ -223,7 +220,10 @@ step_upload() {
   run ssh -o BatchMode=yes "root@${REMOTE}" "cd '${REMOTEDIR}/${FOLDER}' && \
     { test ! -f MD5SUMS || md5sum --check < MD5SUMS; } && md5sum *.apk *.apk.sig > MD5SUMS && \
     { test ! -f SHA512SUMS || sha512sum --check < SHA512SUMS; } && sha512sum *.apk *.apk.sig > SHA512SUMS"
+  # One-line file read by the packages to tell that an update is available
+  run ssh -o BatchMode=yes "root@${REMOTE}" "cd '${REMOTEDIR}/${FOLDER}' && echo '$(version)' > LATEST"
   echo "  view: ${DOWNLOADS_URL}/${FOLDER}/"
+  echo "  latest: ${DOWNLOADS_URL}/${FOLDER}/LATEST"
 }
 
 step_release() {
@@ -289,3 +289,5 @@ step_release
 info "Done: $(version)"
 
 step_wordpress
+echo "  Date: " $(date)
+echo

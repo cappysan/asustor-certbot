@@ -7,11 +7,6 @@
 cd ${APKG_PKG_DIR:-/nonexistent} || exit 1
 . ${APKG_PKG_DIR}/env
 
-if test "x${CERTBOT_RELOAD}" = "x0"; then
-  logger "[${WHAT}] Not reloading, CERTBOT_RELOAD is set to false."
-  exit 0
-fi
-
 if test ! -f "${APKG_PKG_DIR}/active"; then
   logger "[${WHAT}] Skipping certbot-renew, certbot service is not running."
   exit 0

@@ -1,1 +1,10 @@
-This package enables creating certificates via DNS challenge with Let's Encrypt certbot.
+# Changelog
+
+Changes relevant to the users of Cappysan's Asustor Certbot APK are documented here.
+
+
+## 5.2.2-r132 - 2026-12-01
+
+### Added
+
+- Changelog.

@@ -10,19 +10,13 @@ fi
 
 # Build the link since it's not present when we install
 ln -sf -T $(realpath ./letsencrypt/bin/certbot) /usr/bin/certbot
-
-# Rebuild a link from /etc to this app configuration folder
-if test ! -e /etc/letsencrypt; then
-  mkdir -p ${APKG_CFG_DIR}/letsencrypt
-  ln -sf -T ${APKG_CFG_DIR}/letsencrypt /etc/letsencrypt
-fi
 # ------------------------------------------------------------------------------
 
 case $1 in
   start)
     logger "[${WHAT}] Starting certbot..."
     touch "${APKG_PKG_DIR}/active"
-    ./CONTROL/start-hook.sh
+    ./CONTROL/start-hook.sh || exit 1
     ./CONTROL/certbot-renew
     ;;
 
@@ -46,7 +40,7 @@ case $1 in
 
   force-reload)
     if test -f "${APKG_PKG_DIR}/active"; then
-      ./CONTROL/start-hook.sh
+      ./CONTROL/start-hook.sh || exit 1
       ./CONTROL/certbot-renew --force-renewal
     else
       logger "[${WHAT}] Service is stopped, cannot reload."
@@ -56,7 +50,7 @@ case $1 in
   force-restart)
     logger "[Certbot] Restarting certbot [force]..."
     touch "${APKG_PKG_DIR}/active"
-    ./CONTROL/start-hook.sh
+    ./CONTROL/start-hook.sh || exit 1
     ./CONTROL/certbot-renew --force-renewal
     ;;
 

@@ -31,74 +31,73 @@ Ext.define('AS.ARC.apps.certbot.core', {
             listeners: {
                 afterrender: function (win) {
                     win.header.items.items[1].hide();
-                    fn.navGrid.getSelectionModel().select(0);
+                    fn.loadTabs(0);
+                },
+                // Unsaved settings: ask before closing, cf: confirmLeave
+                beforeclose: function (win) {
+                    if (fn._closeConfirmed) { return true; }
+                    if (!fn.settingsPageChanged()) { return true; }
+                    fn.confirmLeave(function () { fn._closeConfirmed = true; win.close(); });
+                    return false;
+                },
+                close: function () {
+                    if (fn.credWin && !fn.credWin.isDestroyed) { fn.credWin.destroy(); }
                 }
             }
         });
     },
 
-    getNavGrid: function () {
-        var fn = this;
-
-        fn.navGrid = Ext.create('Ext.grid.Panel', {
-            itemId: 'navGrid',
-            store: Ext.create('Ext.data.ArrayStore', {
-                fields: ['title', 'tabId'],
-                data: [
-                    [_S('CERTBOT', 'TAB_CERTIFICATE'), 'certificate'],
-                    [_S('CERTBOT', 'TAB_SETTINGS'),    'settings']
-                ]
-            }),
-            hideHeaders: true,
-            height:      '100%',
-            border:      false,
-            columns: [{
-                flex:     1,
-                renderer: function (v, metadata, record) {
-                    var icons = {
-                        certificate: AS.ARC.util.fixDc('apps/settings/images/icon-fn-certificate.png'),
-                        settings:    AS.ARC.util.fixDc('/apps/cappysan-certbot/images/icon-app.png')
-                    };
-                    var iconUrl = icons[record.data.tabId] || icons.certificate;
-                    return '<div class="fn-block">' +
-                           '<div class="fn-icon" style="background-image:url(' + iconUrl + ');background-repeat:no-repeat;background-position:center center;background-size:contain;"></div>' +
-                           '<div class="fn-title" style="width:130px;opacity:1;">' + record.data.title + '</div>' +
-                           '<div class="x-clear"></div>' +
-                           '</div>';
-                }
-            }],
-            listeners: {
-                selectionchange: function (model, selections) {
-                    if (selections.length > 0) {
-                        fn.switchTab(selections[0].get('tabId'));
-                    }
-                }
-            }
-        });
-
-        return fn.navGrid;
-    },
-
-    switchTab: function (tabId) {
+    // Horizontal tabs: General (certificate), Settings
+    loadTabs: function (active) {
         var fn        = this,
-            cardPanel = fn.win.down('#cardPanel');
+            cardPanel = fn.win.down('#cardPanel'),
+            results   = {},
+            tabs      = ['certificate', 'settings'];
 
         fn.win.el.mask(_S('COMMON', 'LOADING'));
 
-        AS.ARC.ajax({
-            url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'get', tab: tabId }),
-            method: 'post',
-            success: function (json) {
-                fn.win.el.unmask();
-                cardPanel.removeAll();
-                if (tabId === 'certificate') { fn.renderCertificateTab(cardPanel, json); }
-                if (tabId === 'settings')    { fn.renderSettingsTab(cardPanel, json); }
-            },
-            failure: function (json) {
-                fn.win.el.unmask();
-                AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
+        var render = function () {
+            fn.win.el.unmask();
+            cardPanel.removeAll();
+            var tabPanel = cardPanel.add(Ext.create('Ext.tab.Panel', {
+                itemId:         'tabPanel',
+                cls:            'as-tab-panel',
+                border:         false,
+                minButtonWidth: 90,
+                items:          [],
+                listeners: {
+                    // Unsaved settings: ask before leaving the Settings tab
+                    beforetabchange: function (panel, newTab) {
+                        if (fn._confirmed) { fn._confirmed = false; return true; }
+                        if (!fn.settingsPageChanged()) { return true; }
+                        fn.confirmLeave(function () { fn._confirmed = true; panel.setActiveTab(newTab); });
+                        return false;
+                    }
+                }
+            }));
+            fn.renderCertificateTab(tabPanel, results.certificate);
+            fn.renderSettingsTab(tabPanel, results.settings);
+            tabPanel.setActiveTab(active || 0);
+            if (fn._pendingTip) {
+                var tip = fn._pendingTip;
+                fn._pendingTip = null;
+                Ext.defer(function () { fn.showStatusTip(tip); }, 100);
             }
-        });
+        };
+
+        var load = function (i) {
+            if (i === tabs.length) { render(); return; }
+            AS.ARC.ajax({
+                url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'get', tab: tabs[i] }),
+                method: 'post',
+                success: function (json) { results[tabs[i]] = json; load(i + 1); },
+                failure: function (json) {
+                    fn.win.el.unmask();
+                    AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
+                }
+            });
+        };
+        load(0);
     },
 
     /* ── Certificate tab ────────────────────────────────────────────────── */
@@ -122,35 +121,25 @@ Ext.define('AS.ARC.apps.certbot.core', {
             }
         }
 
-        var items = [{
-            xtype:      'textfield',
-            fieldLabel: AS.ARC.util.fontToBold('Issuer'),
-            labelWidth: labelWidth,
-            readOnly:   true,
-            cls:        'persistence-readonly',
-            value:      json.issuer || ''
-        }, {
-            xtype:      'textfield',
-            fieldLabel: AS.ARC.util.fontToBold('CN'),
-            labelWidth: labelWidth,
-            readOnly:   true,
-            cls:        'persistence-readonly',
-            value:      json.cn || ''
-        }, {
-            xtype:      'textfield',
-            fieldLabel: AS.ARC.util.fontToBold('Not Before'),
-            labelWidth: labelWidth,
-            readOnly:   true,
-            cls:        'persistence-readonly',
-            value:      json.not_before || ''
-        }, {
-            xtype:      'textfield',
-            fieldLabel: AS.ARC.util.fontToBold('Not After'),
-            labelWidth: labelWidth,
-            readOnly:   true,
-            cls:        'persistence-readonly',
-            value:      json.not_after || ''
-        }];
+        var field = function (label, value) {
+            return {
+                xtype:      'textfield',
+                fieldLabel: AS.ARC.util.fontToBold(label),
+                labelWidth: labelWidth,
+                readOnly:   true,
+                cls:        'certbot-readonly',
+                value:      value || ''
+            };
+        };
+
+        var items = [
+            field('Issuer',      json.issuer),
+            field('CN',          json.cn),
+            field('Not Before',  json.not_before),
+            field('Not After',   json.not_after),
+            field('Serial',      json.serial),
+            field('Identifiers', json.identifiers)
+        ];
 
         if (expiryNote) {
             items.push({
@@ -159,28 +148,24 @@ Ext.define('AS.ARC.apps.certbot.core', {
             });
         }
 
+        items.push({
+            xtype: 'displayfield',
+            value: '<a href="#" onclick="AS.ARC.core.openApp(\'app-settings\', \'certificate\'); return false;">' + _S('CERTBOT', 'LINK_CERTIFICATE_MANAGER') + '</a>'
+        });
+
         cardPanel.add(Ext.create('Ext.panel.Panel', {
+            title:      _S('CERTBOT', 'TAB_GENERAL'),
             cls:        'as-page-panel app-cappysan-certbot',
             border:     false,
             layout:     'anchor',
             autoScroll: true,
-            defaults: { anchor: '100%' },
+            defaults:   { anchor: '100%' },
+            // Same spacing as before, without the title and its line
             items: [{
                 xtype:    'fieldset',
-                title:    'Certificate',
+                border:   false,
                 defaults: { anchor: '100%', msgTarget: AS.ARC.config.msgTarget },
                 items:    items
-            }, {
-                xtype:    'fieldset',
-                title:    'Certbot',
-                defaults: { anchor: '100%', msgTarget: AS.ARC.config.msgTarget },
-                items: [{
-                    xtype:      'textarea',
-                    readOnly:   true,
-                    cls:        'persistence-readonly',
-                    height:     200,
-                    value:      json.certbot_certificates || ''
-                }]
             }]
         }));
     },
@@ -232,8 +217,9 @@ Ext.define('AS.ARC.apps.certbot.core', {
     // Rebuild the link from the last known zones and the selected endpoint
     refreshOvhTokenLink: function () {
         var fn       = this,
-            link     = fn.win.down('#ovhTokenLink'),
-            endpoint = fn.win.down('#ovhEndpoint');
+            w        = (fn.credWin && !fn.credWin.isDestroyed) ? fn.credWin : null,
+            link     = w ? w.down('#ovhTokenLink') : null,
+            endpoint = w ? w.down('#ovhEndpoint') : null;
         if (link) { link.setValue(fn.ovhTokenLink(fn.ovhZones || [], fn.ovhSubdomains || [], endpoint ? endpoint.getValue() : 'ovh-eu')); }
     },
 
@@ -276,7 +262,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
         // Then refine it with the public suffix list
         clearTimeout(fn.ovhTokenTimer);
         fn.ovhTokenTimer = setTimeout(function () {
-            if (!fn.win.down('#ovhTokenLink') || fn.hasBareWildcard(domainsValue)) { return; }
+            if (!fn.credWin || fn.credWin.isDestroyed || fn.hasBareWildcard(domainsValue)) { return; }
 
             AS.ARC.ajax({
                 url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'zones' }),
@@ -299,57 +285,17 @@ Ext.define('AS.ARC.apps.certbot.core', {
         var fn         = this,
             labelWidth = 140;
 
-        var ovhItems = [];
-        if ((json.provider || 'ovh') === 'ovh') {
-            ovhItems = [{
-                xtype:  'displayfield',
-                itemId: 'ovhTokenLink',
-                value:  fn.ovhTokenLink([], [], json.ovh_endpoint || 'ovh-eu')
-            }, {
-                xtype:      'combo',
-                fieldLabel: AS.ARC.util.fontToBold('Endpoint'),
-                labelWidth: labelWidth,
-                itemId:     'ovhEndpoint',
-                store:      ['ovh-eu', 'ovh-ca', 'ovh-us'],
-                editable:   false,
-                value:      json.ovh_endpoint || 'ovh-eu',
-                anchor:     '100%',
-                listeners:  {
-                    change: function () { fn.refreshOvhTokenLink(); }
-                }
-            }, {
-                xtype:      'textfield',
-                fieldLabel: AS.ARC.util.fontToBold('Application Key'),
-                labelWidth: labelWidth,
-                itemId:     'ovhAppKey',
-                value:      json.ovh_application_key || '',
-                anchor:     '100%',
-                listeners:  { change: function () { fn.updateRenewButtonState(); } }
-            }, {
-                xtype:      'textfield',
-                fieldLabel: AS.ARC.util.fontToBold('Application Secret'),
-                labelWidth: labelWidth,
-                itemId:     'ovhAppSecret',
-                inputType:  'password',
-                value:      '',
-                emptyText:  json.ovh_application_secret_set ? _S('CERTBOT', 'HINT_SECRET_UNCHANGED') : '',
-                secretSet:  !!json.ovh_application_secret_set,
-                anchor:     '100%',
-                listeners:  { change: function () { fn.updateRenewButtonState(); } }
-            }, {
-                xtype:      'textfield',
-                fieldLabel: AS.ARC.util.fontToBold('Consumer Key'),
-                labelWidth: labelWidth,
-                itemId:     'ovhConsumerKey',
-                value:      json.ovh_consumer_key || '',
-                anchor:     '100%'
-            }, {
-                xtype:      'displayfield',
-                labelWidth: labelWidth,
-                hideLabel:  true,
-                value:      _S('CERTBOT', 'WARN_KEYS_PLAINTEXT')
-            }];
-        }
+        fn._settingsJson = json;
+
+        // Credentials, edited in the popup of the provider
+        fn._provider     = json.provider || '';
+        fn._credsChanged = false;
+        fn._creds    = {
+            endpoint:        json.endpoint || '',
+            application_key: json.application_key || '',
+            consumer_key:    json.consumer_key || '',
+            secretSet:       !!json.application_secret_set
+        };
 
         var advancedItems = [{
             xtype:      'textfield',
@@ -372,12 +318,8 @@ Ext.define('AS.ARC.apps.certbot.core', {
             value: '<a href="#" onclick="AS.ARC.core.openApp(\'app-systemInformation\', \'log\'); return false;">View certbot logs</a>'
         });
 
-        advancedItems.push({
-            xtype: 'displayfield',
-            value: 'Once the LetsEncrypt certificate is generated, download the certificate and configure the <a href="#" onclick="AS.ARC.core.openApp(\'app-settings\', \'certificate\'); return false;">Certificate Manager</a> to use the downloaded version. This action is required only for the initial setup. All subsequent renewals will be handled automatically.'
-        });
-
         cardPanel.add(Ext.create('Ext.panel.Panel', {
+            title:      _S('CERTBOT', 'TAB_SETTINGS'),
             cls:        'as-page-panel app-cappysan-certbot',
             border:     false,
             layout:     'anchor',
@@ -393,7 +335,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
                     labelWidth: labelWidth,
                     itemId:     'settingsDomains',
                     anchor:     '100%',
-                    emptyText:  '*.example.com',
+                    emptyText:  'e.g. *.example.com',
                     value:      json.domains || '',
                     validator:  function (value) {
                         return fn.hasBareWildcard(value) ? _S('CERTBOT', 'ERR_DOMAINS_WILDCARD') : true;
@@ -411,15 +353,25 @@ Ext.define('AS.ARC.apps.certbot.core', {
                     itemId:     'settingsProvider',
                     store:      ['ovh'],
                     editable:   false,
-                    value:      json.provider || 'ovh',
-                    anchor:     '100%'
+                    value:      json.provider || null,
+                    anchor:     '100%',
+                    listeners:  {
+                        select: function (combo) { fn.openCredentials(combo.getValue()); }
+                    }
+                }, {
+                    // Below the provider, aligned with the fields
+                    xtype:  'container',
+                    layout: 'hbox',
+                    items:  [{
+                        xtype: 'component',
+                        width: labelWidth + 5
+                    }, {
+                        xtype:   'button',
+                        itemId:  'btnConfigure',
+                        text:    _S('CERTBOT', 'BTN_CONFIGURE'),
+                        handler: function () { fn.openCredentials(fn.win.down('#settingsProvider').getValue()); }
+                    }]
                 }]
-            }, {
-                xtype:    'fieldset',
-                title:    _S('CERTBOT', 'SECTION_CREDENTIALS'),
-                itemId:   'credentialsFieldset',
-                defaults: { anchor: '100%', msgTarget: AS.ARC.config.msgTarget },
-                items:    ovhItems
             }, {
                 xtype:    'fieldset',
                 title:    _S('CERTBOT', 'SECTION_ADVANCED'),
@@ -431,6 +383,7 @@ Ext.define('AS.ARC.apps.certbot.core', {
                 dock:  'bottom',
                 ui:    'footer',
                 items: [
+                    { xtype: 'displayfield', itemId: 'statusTip', width: 350, hidden: true, value: '' },
                     { xtype: 'component', flex: 1 },
                     {
                         xtype:   'button',
@@ -449,113 +402,278 @@ Ext.define('AS.ARC.apps.certbot.core', {
         }));
 
         fn.updateRenewButtonState();
-        fn.updateOvhTokenLink(json.domains || '');
     },
 
-    saveSettingsTab: function () {
-        var fn          = this,
-            domains     = fn.win.down('#settingsDomains'),
-            provider    = fn.win.down('#settingsProvider'),
-            cmdline     = fn.win.down('#settingsCmdline'),
-            ovhEndpoint = fn.win.down('#ovhEndpoint'),
-            ovhAppKey   = fn.win.down('#ovhAppKey'),
-            ovhAppSecret= fn.win.down('#ovhAppSecret'),
-            ovhConsumerKey = fn.win.down('#ovhConsumerKey');
+    /* ── Credentials popup ──────────────────────────────────────────────── */
+    // Opened when a provider is selected. The values are saved with Apply.
+    openCredentials: function (provider) {
+        var fn         = this,
+            labelWidth = 130,
+            fieldWidth = 420,
+            creds      = fn._creds;
 
-        if (domains && !domains.isValid()) { return; }
+        if (provider !== 'ovh') { return; }
+        if (fn.credWin && !fn.credWin.isDestroyed) { fn.credWin.close(); }
 
-        fn.win.el.mask(_S('COMMON', 'APPLYING'));
+        // Same popup as the ADM applications
+        fn.credWin = Ext.create('AS.ARC.msgWindow', {
+            parentWin: fn.win,
+            title:     _S('CERTBOT', 'SECTION_CREDENTIALS'),
+            width:     560,
+            height:    300,
+            iconType:  'info',
+            // Each field: same label and field widths
+            asItems: Ext.Array.map([{
+                xtype:      'combo',
+                fieldLabel: AS.ARC.util.fontToBold('Endpoint'),
+                itemId:     'ovhEndpoint',
+                store:      ['ovh-eu', 'ovh-ca', 'ovh-us'],
+                editable:   false,
+                value:      creds.endpoint || 'ovh-eu',
+                listeners:  {
+                    change: function () { fn.refreshOvhTokenLink(); }
+                }
+            }, {
+                xtype:  'displayfield',
+                itemId: 'ovhTokenLink',
+                value:  fn.ovhTokenLink([], [], creds.endpoint || 'ovh-eu')
+            }, {
+                xtype:      'textfield',
+                fieldLabel: AS.ARC.util.fontToBold('Application Key'),
+                itemId:     'ovhAppKey',
+                value:      creds.application_key
+            }, {
+                xtype:      'textfield',
+                fieldLabel: AS.ARC.util.fontToBold('Application Secret'),
+                itemId:     'ovhAppSecret',
+                inputType:  'password',
+                value:      '',
+                emptyText:  creds.secretSet ? _S('CERTBOT', 'HINT_SECRET_UNCHANGED') : ''
+            }, {
+                xtype:      'textfield',
+                fieldLabel: AS.ARC.util.fontToBold('Consumer Key'),
+                itemId:     'ovhConsumerKey',
+                value:      creds.consumer_key
+            }, {
+                xtype:      'displayfield',
+                hideLabel:  true,
+                value:      _S('CERTBOT', 'WARN_KEYS_PLAINTEXT')
+            }], function (item) {
+                return Ext.applyIf(item, { labelWidth: labelWidth, width: fieldWidth });
+            }),
+            fbar: [{
+                text:    _S('COMMON', 'OK'),
+                handler: function () { fn.saveCredentials(provider); }
+            }, {
+                text:    _S('COMMON', 'CANCEL'),
+                handler: function () { fn.credWin.close(); }
+            }]
+        });
+        // Cancelled: back to the previous provider
+        fn.credWin.on('close', function () {
+            var combo = (fn.win && !fn.win.isDestroyed) ? fn.win.down('#settingsProvider') : null;
+            if (combo && combo.getValue() !== fn._provider) { combo.setValue(fn._provider || null); }
+            fn.credWin = null;
+            if (combo) { fn.updateRenewButtonState(); }
+        });
+        fn.credWin.show();
+        fn.updateOvhTokenLink(fn.win.down('#settingsDomains').getValue());
+    },
+
+    // The popup values are saved right away, as dns_<key>, with the provider
+    saveCredentials: function (provider) {
+        var fn     = this,
+            w      = fn.credWin,
+            creds  = fn._creds,
+            values = {
+                provider:           provider,
+                endpoint:           w.down('#ovhEndpoint').getValue() || 'ovh-eu',
+                application_key:    w.down('#ovhAppKey').getValue() || '',
+                application_secret: w.down('#ovhAppSecret').getValue() || '',
+                consumer_key:       w.down('#ovhConsumerKey').getValue() || ''
+            };
+
+        w.el.mask(_S('COMMON', 'APPLYING'));
         AS.ARC.ajax({
-            url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'set', tab: 'settings' }),
+            url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'credentials' }),
             method: 'post',
-            params: {
-                domains:              domains        ? domains.getValue()        : '',
-                provider:             provider       ? provider.getValue()       : '',
-                cmdline:              cmdline        ? cmdline.getValue()        : '',
-                ovh_endpoint:         ovhEndpoint    ? ovhEndpoint.getValue()    : '',
-                ovh_application_key:  ovhAppKey      ? ovhAppKey.getValue()      : '',
-                ovh_application_secret: ovhAppSecret ? ovhAppSecret.getValue()   : '',
-                ovh_consumer_key:     ovhConsumerKey ? ovhConsumerKey.getValue() : ''
-            },
+            params: values,
             success: function () {
-                fn.win.el.unmask();
-                fn.switchTab('settings');
+                creds.secretSet       = values.application_secret !== '' || (creds.secretSet && fn._provider === provider);
+                creds.endpoint        = values.endpoint;
+                creds.application_key = values.application_key;
+                creds.consumer_key    = values.consumer_key;
+                fn._provider     = provider;
+                fn._credsChanged = true;
+                if (fn._settingsJson) { fn._settingsJson.provider = provider; }
+                w.close();
+                fn.updateRenewButtonState();
             },
             failure: function (json) {
-                fn.win.el.unmask();
+                if (w.el) { w.el.unmask(); }
                 AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
             }
         });
     },
 
-    renewCertificate: function () {
-        var fn          = this,
-            btnRenew    = fn.win.down('#btnRenew'),
-            domains     = fn.win.down('#settingsDomains'),
-            provider    = fn.win.down('#settingsProvider'),
-            cmdline     = fn.win.down('#settingsCmdline'),
-            ovhEndpoint = fn.win.down('#ovhEndpoint'),
-            ovhAppKey   = fn.win.down('#ovhAppKey'),
-            ovhAppSecret= fn.win.down('#ovhAppSecret'),
-            ovhConsumerKey = fn.win.down('#ovhConsumerKey');
+    settingsValues: function () {
+        var fn  = this,
+            get = function (id) { var c = fn.win.down('#' + id); return c ? (c.getValue() || '') : ''; };
+        return {
+            domains:  get('settingsDomains'),
+            provider: get('settingsProvider'),
+            cmdline:  get('settingsCmdline')
+        };
+    },
+
+    // The credentials are saved by their popup
+    settingsChanged: function (v) {
+        var json = this._settingsJson || {};
+        return v.domains  !== (json.domains || '') ||
+               v.provider !== (json.provider || '') ||
+               v.cmdline  !== (json.cmdline || '');
+    },
+
+    // Only the Settings page has settings to save
+    settingsPageChanged: function () {
+        var fn = this;
+        if (!fn.win || fn.win.isDestroyed || !fn.win.down('#settingsDomains')) { return false; }
+        return fn.settingsChanged(fn.settingsValues());
+    },
+
+    // Apply saves the settings if needed, then renews the certificate, if something changed
+    saveSettingsTab: function () {
+        var fn      = this,
+            domains = fn.win.down('#settingsDomains'),
+            values  = fn.settingsValues(),
+            changed = fn.settingsChanged(values);
 
         if (domains && !domains.isValid()) { return; }
+        // At least one change: the settings, or the credentials saved by their popup
+        if (!changed && !fn._credsChanged) {
+            fn.showStatusTip('unchanged');
+            return;
+        }
+        fn.saveAndRenew(values, changed, false, 'applied');
+    },
+
+    // Force Renewal saves the settings if needed, then renews with --force-renewal
+    renewCertificate: function () {
+        var fn      = this,
+            domains = fn.win.down('#settingsDomains'),
+            values  = fn.settingsValues();
+
+        if (domains && !domains.isValid()) { return; }
+        fn.saveAndRenew(values, fn.settingsChanged(values), true, null);
+    },
+
+    saveAndRenew: function (values, changed, force, tip) {
+        var fn       = this,
+            btnRenew = fn.win.down('#btnRenew');
+
+        var failure = function (json) {
+            fn.win.el.unmask();
+            fn.updateRenewButtonState();
+            AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
+        };
+
+        var renew = function () {
+            AS.ARC.ajax({
+                url:     AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'renew' }),
+                method:  'post',
+                params:  { force: force ? '1' : '0' },
+                timeout: 300000,
+                success: function () {
+                    fn.win.el.unmask();
+                    fn._pendingTip = tip;
+                    fn.loadTabs(1);
+                },
+                failure: function (json) {
+                    fn.win.el.unmask();
+                    fn.loadTabs(1);
+                    if (json && json.error_msg) {
+                        AS.ARC.msgWindow.show({ parentWin: fn.win, title: _S('COMMON', 'WARNING'), width: 500, height: 200, iconType: 'warn', asItems: [{ xtype: 'displayfield', value: Ext.String.htmlEncode(json.error_msg) }], fbar: [{ text: _S('COMMON', 'OK'), handler: function () { this.up('window').close(); } }] });
+                    } else {
+                        AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
+                    }
+                }
+            });
+        };
 
         if (btnRenew) { btnRenew.disable(); }
-
         fn.win.el.mask(_S('COMMON', 'APPLYING'));
+        if (!changed) { renew(); return; }
         AS.ARC.ajax({
-            url:    AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'set', tab: 'settings' }),
-            method: 'post',
-            params: {
-                domains:                domains        ? domains.getValue()        : '',
-                provider:               provider       ? provider.getValue()       : '',
-                cmdline:                cmdline        ? cmdline.getValue()        : '',
-                ovh_endpoint:           ovhEndpoint    ? ovhEndpoint.getValue()    : '',
-                ovh_application_key:    ovhAppKey      ? ovhAppKey.getValue()      : '',
-                ovh_application_secret: ovhAppSecret   ? ovhAppSecret.getValue()   : '',
-                ovh_consumer_key:       ovhConsumerKey ? ovhConsumerKey.getValue() : ''
-            },
-            success: function () {
-                AS.ARC.ajax({
-                    url:     AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'renew' }),
-                    method:  'post',
-                    timeout: 300000,
-                    success: function () {
-                        fn.switchTab('settings');
-                    },
-                    failure: function (json) {
-                        fn.switchTab('settings');
-                        if (json && json.error_msg) {
-                            AS.ARC.msgWindow.show({ parentWin: fn.win, title: _S('COMMON', 'WARNING'), width: 500, height: 200, iconType: 'warn', asItems: [{ xtype: 'displayfield', value: Ext.String.htmlEncode(json.error_msg) }], fbar: [{ text: _S('COMMON', 'OK'), handler: function () { this.up('window').close(); } }] });
-                        } else {
-                            AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
-                        }
-                    }
-                });
-            },
-            failure: function (json) {
-                fn.win.el.unmask();
-                fn.updateRenewButtonState();
-                AS.ARC.util.showMsgWindow({ 5000: _S('COMMON', 'SESSION_TIMEOUT') }, json, fn.win);
-            }
+            url:     AS.ARC.util.getApiUrlWithSid(fn.apiUrl, { act: 'set', tab: 'settings' }),
+            method:  'post',
+            params:  values,
+            success: renew,
+            failure: failure
         });
+    },
+
+    /* ── Status tip ─────────────────────────────────────────────────────── */
+    // Same field, icons, texts and animation as the ADM applications, cf: AS.ARC.statusTip
+    showStatusTip: function (kind) {
+        var fn    = this,
+            field = (fn.win && !fn.win.isDestroyed) ? fn.win.down('#statusTip') : null,
+            icon, text;
+
+        if (!field || !field.el) { return; }
+        if (kind === 'unchanged') {
+            icon = '<img style="margin-right:8px;" src="resources/images/icons/' + AS.ARC.util.fixDc('alert.png') + '" alt="" >';
+            text = '<span>' + _S('COMMON', 'SETTING_NO_CHANGE') + '</span>';
+        } else {
+            icon = '<img style="margin-right:8px;" src="resources/images/icons/common_16x16/' + AS.ARC.util.fixDc('common-icon_16X16_status_tip_ok.png') + '" alt="" >';
+            text = '<span>' + _S('COMMON', 'APPLY_CHANGE') + '</span>';
+        }
+        if (fn._tipTimer) { clearTimeout(fn._tipTimer); }
+        field.hide();
+        field.setValue(icon + ' ' + text);
+        field.el.fadeIn({ useDisplay: true });
+        field.show();
+        fn._tipTimer = setTimeout(function () {
+            if (field.el && !field.isDestroyed) { field.el.fadeOut({ useDisplay: false }); }
+            fn._tipTimer = null;
+        }, 5000);
+    },
+
+    // Same confirmation as the ADM applications, cf: AS.ARC.fnTabPanel.onDataConfirm
+    confirmLeave: function (onYes) {
+        var fn = this,
+            popup;
+
+        popup = Ext.create('AS.ARC.msgWindow', {
+            parentWin: fn.win,
+            title:     _S('COMMON', 'CONFIRMATION'),
+            width:     400,
+            height:    200,
+            iconType:  'question',
+            asItems:   [{ xtype: 'displayfield', value: _S('COMMON', 'CONFIRM_SETTING_MODIFY') }],
+            fbar: [{
+                text:    _S('COMMON', 'YES'),
+                handler: function () { popup.close(); onYes(); }
+            }, {
+                text:    _S('COMMON', 'NO'),
+                handler: function () { popup.close(); }
+            }]
+        });
+        popup.show();
     },
 
     updateRenewButtonState: function () {
-        var fn             = this,
-            btnRenew       = fn.win.down('#btnRenew'),
-            domains        = fn.win.down('#settingsDomains'),
-            ovhAppKey      = fn.win.down('#ovhAppKey'),
-            ovhAppSecret   = fn.win.down('#ovhAppSecret');
+        var fn           = this,
+            btnRenew     = fn.win.down('#btnRenew'),
+            btnConfigure = fn.win.down('#btnConfigure'),
+            domains      = fn.win.down('#settingsDomains'),
+            provider     = fn.win.down('#settingsProvider'),
+            creds        = fn._creds || {};
 
+        if (btnConfigure) { btnConfigure.setDisabled(!provider || !provider.getValue()); }
         if (!btnRenew) { return; }
 
-        var domainsVal = domains     ? domains.getValue()     : '',
-            keyVal      = ovhAppKey    ? ovhAppKey.getValue()    : '',
-            secretVal   = ovhAppSecret ? (ovhAppSecret.getValue() || ovhAppSecret.secretSet) : '';
-
-        if (!domainsVal || !keyVal || !secretVal) {
+        if (!domains || !domains.getValue() || !provider || provider.getValue() !== 'ovh' ||
+            !creds.application_key || !creds.secretSet) {
             btnRenew.disable();
         } else {
             btnRenew.enable();
@@ -564,27 +682,10 @@ Ext.define('AS.ARC.apps.certbot.core', {
 
     /* ── Layout ─────────────────────────────────────────────────────────── */
     getMainPanel: function () {
-        var fn = this;
-
         return Ext.create('Ext.panel.Panel', {
-            itemId: 'main',
+            itemId: 'cardPanel',
             border: false,
-            layout: 'border',
-            items: [{
-                region: 'west',
-                itemId: 'westPanel',
-                cls:    'as-selector-panel',
-                border: false,
-                width:  150,
-                layout: 'fit',
-                items:  [fn.getNavGrid()]
-            }, {
-                region: 'center',
-                xtype:  'panel',
-                itemId: 'cardPanel',
-                border: false,
-                layout: 'fit'
-            }]
+            layout: 'fit'
         });
     }
 });

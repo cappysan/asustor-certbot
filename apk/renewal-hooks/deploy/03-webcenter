@@ -1,0 +1,32 @@
+#!/usr/bin/env sh
+# SPDX-License-Identifier: MIT
+#
+# Restart the Web Center servers, Nginx and Apache, when they are installed and
+# running, so they use the renewed certificate.
+#
+. /usr/local/AppCentral/cappysan-certbot/.env.install
+DATA_DIR=${DATA_DIR:-$(/usr/local/bin/python3 ${APKG_PKG_DIR}/CONTROL/settings.py data-dir)} || exit 1
+cd ${DATA_DIR:-/nonexistent} || exit 1
+. ${APKG_PKG_DIR}/env
+
+# Only when the certbot certificate is the default certificate
+if ! /usr/local/bin/python3 ${APKG_PKG_DIR}/CONTROL/adm-certificate.py is-default; then
+  logger "[${WHAT}] Skipping 03-webcenter hook, the certificate is not the default certificate"
+  exit 0
+fi
+
+# Command lines of the running processes, read before searching them, so the
+# search command itself is not found
+as_procs=$(for as_file in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "${as_file}" 2>/dev/null; echo; done)
+
+for as_pkg in /usr/local/AppCentral/nginx-1.* /usr/local/AppCentral/apache*; do
+  test -x "${as_pkg}/CONTROL/start-stop.sh" || continue
+
+  # Running: a process started from the application folder
+  as_real=$(realpath "${as_pkg}")
+  if echo "${as_procs}" | grep -qF -e "${as_pkg}/" -e "${as_real}/"; then
+    logger "[${WHAT}] Restarting $(basename "${as_pkg}")..."
+    "${as_pkg}/CONTROL/start-stop.sh" restart
+  fi
+done
+exit 0
