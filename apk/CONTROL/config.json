@@ -12,7 +12,7 @@
     "maintainer": "Cappysan",
     "name": "Certbot",
     "package": "cappysan-certbot",
-    "version": "5.2.2-r131",
+    "version": "5.2.2-r133",
     "developer": "Cappysan",
     "website": "https://asustor.cappysan.dev"
   },
